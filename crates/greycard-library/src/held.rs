@@ -171,6 +171,13 @@ impl FromRow {
         }
     }
 
+    /// The turn and mirror a cell shows before its sidecar has been read.
+    pub fn shown_turns(&self, version: Option<&str>) -> (u8, bool) {
+        version
+            .and_then(|id| self.versions.iter().find(|v| v.id == id))
+            .map_or(self.turns, |v| crate::unpack_turns(v.turns))
+    }
+
     /// The marks of version `version` of the frame as the row has
     /// them, the file's own for none: whether it shows as edited and
     /// as exported.
@@ -212,6 +219,9 @@ pub fn versions_of_row(
             name: v.name.clone(),
             made: v.made.max(0) as u64,
             named: 0,
+            meta: v.meta.clone(),
+            meta_at: Default::default(),
+            turn: v.turn,
             line: default(),
         })
         .collect()

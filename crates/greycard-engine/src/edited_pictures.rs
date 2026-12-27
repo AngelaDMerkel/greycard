@@ -1723,7 +1723,7 @@ pub fn opening_edit(frame: &Key, fresh: &greycard_edit_io::on_disk::Fresh) -> Op
         return None;
     }
     let line = sidecar.line(frame.version())?;
-    Some((line.current().clone(), sidecar.turn))
+    Some((line.current().clone(), sidecar.turn_for(frame.version())))
 }
 
 /// `frame`'s sidecar as the window reads it, a raw with none starting as

@@ -25,8 +25,8 @@
 //! ([`greycard_edit_io::lightroom::crop`]); what the mapper has no place
 //! for is counted by name. A
 //! virtual copy becomes a version of its file under the copy's name;
-//! the meta is the file's, so a copy rated or labeled apart from its
-//! master keeps the master's, and is counted. Collections and sets go
+//! it keeps its own rating, flag, label, and keywords, and shares
+//! the file's title and caption. Collections and sets go
 //! to the collections file under a set named for the catalog, a smart
 //! collection when every rule has a term in the filter language (a
 //! rule on the camera or the lens asked of the names the catalog's and
@@ -2444,6 +2444,13 @@ fn write_frame(
                     .expect("a fresh edit waits on no shape")
             }
         };
+        let version = sidecar
+            .version_mut(&id)
+            .expect("the copy made or found above");
+        let marks = Meta::default().with_marks(&copy.meta());
+        changed |= version.meta != marks;
+        version.meta = marks;
+        let turn = version.turn;
         if let Some(mut line) = sidecar.line_mut(Some(&id)) {
             let (edit, cropped, transformed, turned) =
                 developed(copy, line.current(), stance, at_start, turn);
@@ -5366,7 +5373,7 @@ pub(crate) mod tests {
              INSERT INTO Adobe_images VALUES (100, 'i', 10, NULL, NULL, 4.0, 1.0, 'Red');
              INSERT INTO Adobe_images VALUES (101, 'j', 11, NULL, NULL, 0.0, -1.0, 'To Print');
              INSERT INTO Adobe_images VALUES (102, 'k', 12, NULL, NULL, 3.0, 0.0, '');
-             INSERT INTO Adobe_images VALUES (103, 'l', 10, 100, 'Warm', 2.0, 0.0, 'Red');
+             INSERT INTO Adobe_images VALUES (103, 'l', 10, 100, 'Warm', 2.0, 0.0, 'Blue');
              INSERT INTO AgLibraryKeyword VALUES (1, 'root', NULL, NULL);
              INSERT INTO AgLibraryKeyword VALUES (2, 'p', 'Places', 1);
              INSERT INTO AgLibraryKeyword VALUES (3, 's', 'Scotland', 2);
@@ -5622,6 +5629,13 @@ pub(crate) mod tests {
         assert_eq!(a.versions.len(), 1);
         let v = &a.versions[0];
         assert_eq!(v.name, "Warm");
+        let copy = a.meta_for(Some(&v.id));
+        assert_eq!(
+            (copy.rating, copy.flag, copy.label),
+            (2, Flag::None, Label::Blue)
+        );
+        assert!(copy.keywords.is_empty());
+        assert_eq!(copy.title, a.meta.title);
         assert_eq!(v.line.current().light.exposure, -0.5);
         assert_eq!(v.line.current_label(), Some("Imported from Lightroom"));
         assert_eq!(v.line.history.len(), 1);

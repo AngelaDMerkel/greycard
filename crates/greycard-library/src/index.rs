@@ -4979,6 +4979,9 @@ pub(crate) struct Summary {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct VersionSummary {
     pub(crate) id: String,
+    pub(crate) meta: Meta,
+    pub(crate) turn: u8,
+    pub(crate) turns: u8,
     pub(crate) name: String,
     pub(crate) made: u64,
     pub(crate) edited: bool,
@@ -5028,6 +5031,8 @@ struct Parsed {
 /// One version of a sidecar as [`parsed`] reads it.
 struct ParsedVersion {
     id: String,
+    meta: Option<Meta>,
+    turn: Option<u8>,
     name: String,
     made: u64,
     current: Option<greycard_edit::Edit>,
@@ -5083,6 +5088,15 @@ fn parsed_versions(value: &serde_json::Value, sidecar: &Path, edits: bool) -> Ve
         };
         out.push(ParsedVersion {
             id: id.to_string(),
+            // On a loose read, keep a version's marks even if its edit is too new.
+            meta: item
+                .get("meta")
+                .filter(|_| edits)
+                .map(|m| serde_json::from_value(m.clone()).unwrap_or_default()),
+            turn: item
+                .get("turn")
+                .and_then(|t| t.as_u64())
+                .map(|t| (t % 4) as u8),
             name: item
                 .get("name")
                 .and_then(|n| n.as_str())
@@ -5422,19 +5436,19 @@ fn summary_of(
             // key, and something is in it.
             // Derive edit marks before `line.ready()` drops edits whose masks still wait on
             // frame geometry, matching version 0 and `frame_edit_marks`.
+            let version = sidecar.version(&v.id);
             let marks = if v.current.is_some() {
-                sidecar
-                    .line(Some(&v.id))
-                    .map(|line| crate::EditMarks::of(line.current()))
+                version
+                    .map(|v| crate::EditMarks::of(v.line.current()))
                     .or_else(|| v.current.as_ref().map(crate::EditMarks::of))
                     .unwrap_or_default()
             } else {
                 crate::EditMarks::default()
             };
             if v.current.is_some()
-                && let Some(line) = sidecar.line(Some(&v.id))
+                && let Some(version) = version
             {
-                v.current = line.ready().cloned();
+                v.current = version.line.ready().cloned();
                 v.unreadable |= v.current.is_none();
             }
             let edited = v.stepped
@@ -5442,7 +5456,21 @@ fn summary_of(
                 || v.current.as_ref().is_some_and(|c| {
                     !crate::is_untouched(c, sidecar.noted_start(Some(&v.id)), raw, None)
                 });
+            let turn = version.map_or(v.turn.unwrap_or(p.turn), |v| v.turn);
+            let shown = version
+                .map(|v| v.line.current())
+                .or(v.current.as_ref())
+                .map_or_else(
+                    || greycard_edit::Geometry::default().shown_turns(turn),
+                    |e| e.geometry.shown_turns(turn),
+                );
             VersionSummary {
+                meta: version
+                    .map(|v| v.meta.clone())
+                    .or(v.meta)
+                    .unwrap_or_default(),
+                turn,
+                turns: crate::pack_turns(shown),
                 develop_key: match &v.current {
                     Some(c) => Some(greycard_edit::key::decode_key(
                         greycard_edit_io::key::develop_key(c, lenses.as_deref()),
@@ -5620,7 +5648,8 @@ fn write_versions(
         .execute(params![id])?;
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO versions (file, version, name, made, position, edited, \
-         exported, develop_key, edit_marks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         exported, develop_key, edit_marks, meta, turn, turns) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )?;
     for (position, v) in versions.iter().enumerate() {
         let edited = v.edited || v.blend.is_some_and(|b| !crate::blend_is_default(b, iso));
@@ -5635,6 +5664,9 @@ fn write_versions(
             v.develop_key
                 .map(|k| framed(k, v.uncropped, v.by_ratio, camera) as i64),
             v.marks.pack(),
+            serde_json::to_string(&v.meta).unwrap_or_else(|_| "{}".into()),
+            v.turn,
+            v.turns,
         ])?;
     }
     Ok(())
@@ -14808,6 +14840,52 @@ pub(crate) mod tests {
         assert_eq!(others, ["a7.tif", "r6.tif"]);
         // The other files have none.
         assert!(version_rows(&lib, &dir, &dir.join("a7.tif")).is_empty());
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    #[test]
+    fn a_versions_own_marks_and_turn_reach_its_cell_after_migration() {
+        let dir = scratch("version-meta");
+        let (file, other, _) = shoot(&dir);
+        let (mut s, warm, _, _) = with_versions(&file);
+        let version = s.version_mut(&warm).unwrap();
+        version.meta.rating = 5;
+        version.meta.flag = Flag::Reject;
+        version.meta.label = Label::Blue;
+        version.meta.set_keywords(vec!["Coast".into()]);
+        version.turn = 1;
+        let expected = version.meta.clone();
+        s.save(&file).unwrap();
+        let db = dir.join("library.sqlite");
+        {
+            let mut lib = Library::open(&db).unwrap();
+            lib.index_folder(&dir, &mut quiet()).unwrap();
+            lib.conn
+                .execute_batch(&format!(
+                    "ALTER TABLE versions DROP COLUMN meta;
+                     ALTER TABLE versions DROP COLUMN turn;
+                     ALTER TABLE versions DROP COLUMN turns;
+                     PRAGMA user_version = {};",
+                    crate::VERSION_META_FROM
+                ))
+                .unwrap();
+        }
+        let mut lib = Library::open(&db).unwrap();
+        assert!(row_of(&lib, &other).sidecar_hash.is_some());
+        let old = row_of(&lib, &file);
+        assert!(old.sidecar_hash.is_none());
+        assert_eq!(old.versions[0].meta, old.meta);
+        lib.index_folder(&dir, &mut quiet()).unwrap();
+        let held = crate::held::from_row(&file, &row_of(&lib, &file), true, &Default::default());
+        let version = held.sidecar.version(&warm).unwrap();
+        assert_eq!(version.meta, expected);
+        assert!(lib.keyword_counts().unwrap().contains(&("Coast".into(), 1)));
+        assert_eq!(version.turn, 1);
+        assert_eq!(held.from_row.shown_turns(Some(&warm)), (3, false));
+        assert_eq!(held.from_row.shown_turns(None), (0, false));
+        assert_eq!(held.sidecar.meta.rating, 3);
+        assert_eq!(held.sidecar.meta.flag, Flag::None);
+        drop(lib);
         greycard_core::testing::remove_dir_retry(&dir);
     }
 

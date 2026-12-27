@@ -132,7 +132,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// [`MIGRATIONS`] holds those, and a library they reach is brought up
 /// in place, its rows marked for the next pass to fill. A newer one
 /// is refused.
-pub const SCHEMA_VERSION: i32 = FUJI_WB_SHIFT_FROM + 1;
+pub const SCHEMA_VERSION: i32 = VERSION_META_FROM + 1;
 
 /// The version the step that reads keywords again for their paths
 /// steps from: the one number to change when the step is renumbered.
@@ -166,8 +166,11 @@ pub(crate) const RIGHTS_FROM: i32 = 41;
 
 /// The version the step that reads a Fujifilm frame's maker note again
 /// for its white balance shift steps from: the one number to change
-/// when the step is renumbered, [`SCHEMA_VERSION`] following it.
+/// when the step is renumbered.
 pub(crate) const FUJI_WB_SHIFT_FROM: i32 = 42;
+
+/// The step that adds each version's marks and turns.
+pub(crate) const VERSION_META_FROM: i32 = 43;
 
 /// The step from [`KEYWORD_PATHS_FROM`]. Embedded words are read again
 /// only where they named keywords: a packet that holds paths and no
@@ -418,6 +421,9 @@ macro_rules! taken_at {
 /// the raw, so every `.raf` row has `style_read` zeroed and the next
 /// pass over its folder re-reads its maker note
 /// ([`FUJI_WB_SHIFT_FROM`]).
+///
+/// Schema 44 gives each version its own meta and turns. Only files
+/// with versions need their sidecars read again.
 const MIGRATIONS: &[(i32, &str)] = &[
     (
         2,
@@ -660,6 +666,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
         FUJI_WB_SHIFT_FROM,
         "UPDATE files SET style_read = 0 WHERE lower(name) LIKE '%.raf';",
     ),
+    (VERSION_META_FROM, ""),
 ];
 
 /// The statements a step runs only where it added its columns
@@ -684,6 +691,10 @@ const WHEN_ADDED: &[(i32, &str)] = &[
          UPDATE files SET style_read = 0 WHERE lower(name) LIKE '%.raf';",
     ),
     (RIGHTS_FROM, "UPDATE files SET exif_unread = 1;"),
+    (
+        VERSION_META_FROM,
+        "UPDATE files SET sidecar_hash = NULL WHERE id IN (SELECT file FROM versions);",
+    ),
 ];
 
 /// The columns a step adds, by the version it steps from: added before
@@ -729,6 +740,9 @@ const COLUMNS_ADDED: &[(i32, &str, &str, &str)] = &[
     (TAKING_FROM, "files", "light_source", "INTEGER"),
     (RIGHTS_FROM, "files", "artist", "TEXT"),
     (RIGHTS_FROM, "files", "copyright", "TEXT"),
+    (VERSION_META_FROM, "versions", "meta", "TEXT"),
+    (VERSION_META_FROM, "versions", "turn", "INTEGER"),
+    (VERSION_META_FROM, "versions", "turns", "INTEGER"),
 ];
 
 /// Add any columns in [`COLUMNS_ADDED`] for migration `from` that are missing from their table,
@@ -988,6 +1002,9 @@ CREATE TABLE IF NOT EXISTS versions (
     exported    INTEGER NOT NULL DEFAULT 0,
     develop_key INTEGER,
     edit_marks  INTEGER NOT NULL DEFAULT 0,
+    meta        TEXT,
+    turn        INTEGER,
+    turns       INTEGER,
     PRIMARY KEY (file, version)
 );
 "
@@ -1071,7 +1088,8 @@ const META_COLUMNS: &str = "files.id, files.hash, files.mtime, files.rating, fil
     files.keywords, files.edited, files.turns, files.exported, files.iso, files.sidecar_hash, \
     files.develop_key, \
     (SELECT json_group_array(json_array(v.version, v.name, v.made, v.edited, v.exported, \
-     v.develop_key, v.edit_marks) ORDER BY v.position) FROM versions v WHERE v.file = files.id), \
+     v.develop_key, v.edit_marks, v.meta, v.turn, COALESCE(v.turns, files.turns)) \
+     ORDER BY v.position) FROM versions v WHERE v.file = files.id), \
     files.taken_at, CASE WHEN files.edited <> 0 THEN files.sidecar_mtime END, files.shift, \
     files.focus, CASE WHEN files.style_read <> 0 THEN COALESCE(files.camera_frame, '') END, \
     files.lift, files.camera_stars, files.own_render, files.camera_words, files.gps_lat, \
@@ -1742,6 +1760,12 @@ pub struct VersionRow {
     pub name: String,
     /// Seconds since the epoch.
     pub made: i64,
+    /// The version's rating, flag, label, and keywords.
+    pub meta: Meta,
+    /// The version's own quarter turns, before the edit's geometry.
+    pub turn: u8,
+    /// As [`RowMeta::turns`], for this version's picture.
+    pub turns: u8,
     /// As [`RowMeta::edited`], of the version's line.
     pub edited: bool,
     /// As [`RowMeta::exported`], of the version's line.
@@ -1754,7 +1778,7 @@ pub struct VersionRow {
 
 /// The `versions` column of [`META_COLUMNS`]: a JSON array of arrays,
 /// one a version, in the order the subquery gives.
-fn version_rows(json: Option<String>) -> Vec<VersionRow> {
+fn version_rows(json: Option<String>, original: &Meta) -> Vec<VersionRow> {
     let Some(json) = json else {
         return Vec::new();
     };
@@ -1774,6 +1798,13 @@ fn version_rows(json: Option<String>) -> Vec<VersionRow> {
                 exported: a.get(4)?.as_i64().unwrap_or(0) != 0,
                 develop_key: a.get(5)?.as_i64().map(|k| k as u64),
                 marks: EditMarks::unpack(a.get(6).and_then(|m| m.as_i64()).unwrap_or(0)),
+                // Until the first pass after migration, the marks were the file's.
+                meta: a
+                    .get(7)
+                    .and_then(|m| m.as_str())
+                    .map_or_else(|| original.clone(), words_of_column),
+                turn: a.get(8).and_then(|t| t.as_u64()).unwrap_or(0) as u8 % 4,
+                turns: a.get(9).and_then(|t| t.as_u64()).unwrap_or(0) as u8,
             })
         })
         .collect()
@@ -2725,16 +2756,12 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Every keyword the library holds, each spelling with how many
-    /// files hold it, missing files' left out: the vocabulary the
-    /// panel's Keywords field completes from. One pass over the
-    /// table, read once and kept by the window, which folds the
-    /// spellings by the rule the meta keeps keywords apart by; the
-    /// order is the word's. A row is a file and a word, each pair
-    /// once (the table's key), so the rows a word has are its files.
+    /// Each spelling and how many frames hold it, including versions,
+    /// for keyword completion. Missing files stay out of the count.
     pub fn keyword_counts(&self) -> Result<Vec<(String, usize)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT k.word, count(*) FROM keywords k \
+            "SELECT k.word, count(*) FROM (SELECT file, word FROM keywords UNION ALL \
+             SELECT v.file, j.value FROM versions v, json_each(v.meta, '$.keywords') j) k \
              JOIN files ON files.id = k.file \
              WHERE files.missing_since IS NULL GROUP BY k.word ORDER BY k.word",
         )?;
@@ -4031,6 +4058,7 @@ fn row_meta(row: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<RowMeta> {
         id: row.get(from)?,
         hash: row.get(from + 1)?,
         mtime: row.get(from + 2)?,
+        versions: version_rows(row.get(from + 13)?, &meta),
         meta,
         edited: row.get::<_, i64>(from + 7)? != 0,
         turns: (row.get::<_, i64>(from + 8)?.clamp(0, 7)) as u8,
@@ -4038,7 +4066,6 @@ fn row_meta(row: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<RowMeta> {
         iso: row.get::<_, Option<i64>>(from + 10)?.map(|v| v as u32),
         sidecar_hash: row.get(from + 11)?,
         develop_key: row.get::<_, Option<i64>>(from + 12)?.map(|v| v as u64),
-        versions: version_rows(row.get(from + 13)?),
         taken: row.get(from + 14)?,
         edited_at: row.get(from + 15)?,
         focus: focus_of_column(row.get(from + 17)?),

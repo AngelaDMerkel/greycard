@@ -3839,20 +3839,17 @@ pub(crate) fn index_pass(st: &State) -> Vec<bool> {
 /// index's as the list was last made. The keyword's are from the
 /// sidecars, case folded, the chip showing the first spelling met in
 /// file order; the kind's are from the paths.
-fn counts_in_hand(
-    st: &State,
-    typed: &filter::Typed,
-    facet: Facet,
-    behind: Option<&[bool]>,
-) -> Vec<FacetCount> {
+fn counts_in_hand(st: &State, typed: &filter::Typed, facet: Facet) -> Vec<FacetCount> {
     let mut by: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    for (i, (path, s)) in st.files.iter().zip(&st.sidecars).enumerate() {
-        if behind.is_some_and(|b| b.get(i).copied().unwrap_or(false)) {
+    // The cells already leave out the frames behind a closed stack's top.
+    for (c, cell) in st.cells.iter().enumerate() {
+        let (Some(path), Some(meta)) = (st.path_at(c), st.marks_at(c)) else {
             continue;
-        }
+        };
+        let i = cell.file;
         let frame = filter::Frame {
             path,
-            meta: &s.meta,
+            meta,
             index: st.views.index_passed.get(i).copied().unwrap_or(true),
         };
         if !frame.index || !st.views.filter.shows_meta(typed, frame, Some(facet)) {
@@ -3867,7 +3864,7 @@ fn counts_in_hand(
             continue;
         }
         let mut seen = HashSet::new();
-        for word in &s.meta.keywords {
+        for word in &meta.keywords {
             let folded = word.to_lowercase();
             if seen.insert(folded.clone()) {
                 by.entry(folded).or_insert_with(|| (word.clone(), 0)).1 += 1;
@@ -4034,21 +4031,18 @@ fn narrowed_key(st: &State) -> Option<NarrowedKey> {
         return None;
     }
     let typed = st.views.filter.typed();
-    let behind = crate::stacks::behind(st);
     let within: Vec<i64> = st
-        .files
+        .cells
         .iter()
-        .zip(&st.sidecars)
-        .zip(&st.views.index_ids)
         .enumerate()
-        .filter(|(i, _)| !behind.as_ref().is_some_and(|b| b[*i]))
-        .filter_map(|(_, ((path, s), id))| {
+        .filter_map(|(c, cell)| {
             let frame = filter::Frame {
-                path,
-                meta: &s.meta,
+                path: st.path_at(c)?,
+                meta: st.marks_at(c)?,
                 index: true,
             };
-            id.filter(|_| st.views.filter.shows_meta(&typed, frame, None))
+            st.views.index_ids[cell.file]
+                .filter(|_| st.views.filter.shows_meta(&typed, frame, None))
         })
         .collect();
     let asked = NARROWED
@@ -4335,12 +4329,10 @@ pub(crate) fn narrowed_sent() -> usize {
 /// without an index.
 pub(crate) fn facet_counts(st: &State) -> Vec<(Facet, Vec<FacetCount>)> {
     let typed = st.views.filter.typed();
-    // A closed stack is its top: the frames behind it are not counted.
-    let behind = crate::stacks::behind(st);
     let mut rows: Vec<(Facet, Vec<FacetCount>)> = Facet::ALL
         .into_iter()
         .filter(|f| filter::in_hand(*f))
-        .map(|f| (f, counts_in_hand(st, &typed, f, behind.as_deref())))
+        .map(|f| (f, counts_in_hand(st, &typed, f)))
         .collect();
     rows.extend(index_counts(st));
     // Back in the bar's order.
@@ -4470,9 +4462,9 @@ fn chip_rows(st: &State, counts: Vec<(Facet, Vec<FacetCount>)>) -> Vec<FacetRow>
     // A keyword on that no frame the others leave holds is named as
     // some sidecar in the folder spells it, not folded.
     let label_of = |value: &str| -> String {
-        st.sidecars
-            .iter()
-            .flat_map(|s| s.meta.keywords.iter())
+        (0..st.cells.len())
+            .filter_map(|c| st.marks_at(c))
+            .flat_map(|meta| &meta.keywords)
             .find(|k| k.to_lowercase() == value)
             .cloned()
             .unwrap_or_else(|| value.to_string())
@@ -4545,7 +4537,7 @@ pub(crate) fn choose_wanted(st: &mut State) -> bool {
     let mut chose = false;
     for want in wanted {
         let counts = if filter::in_hand(want.facet) {
-            counts_in_hand(st, &filter::Typed::default(), want.facet, None)
+            counts_in_hand(st, &filter::Typed::default(), want.facet)
         } else {
             let Some(lib) = &st.views.index_reader else {
                 continue;

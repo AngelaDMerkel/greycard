@@ -182,6 +182,11 @@ pub(crate) fn verifies(parent: &str, edit: &Edit, label: Option<&str>, id: &str)
 pub(crate) fn revision_hash(previous: Option<&str>, sidecar: &mut Sidecar) -> String {
     let revisions = std::mem::take(&mut sidecar.revisions);
     let meta_at = std::mem::take(&mut sidecar.meta_at);
+    let version_times: Vec<_> = sidecar
+        .versions
+        .iter_mut()
+        .map(|v| std::mem::take(&mut v.meta_at))
+        .collect();
     let xmp = sidecar.xmp.take();
     let xmp_shared = sidecar.xmp_shared.take();
     let mut hasher = blake3::Hasher::new();
@@ -190,6 +195,9 @@ pub(crate) fn revision_hash(previous: Option<&str>, sidecar: &mut Sidecar) -> St
     serde_json::to_writer(&mut hasher, sidecar).expect("a sidecar serializes");
     sidecar.revisions = revisions;
     sidecar.meta_at = meta_at;
+    for (v, times) in sidecar.versions.iter_mut().zip(version_times) {
+        v.meta_at = times;
+    }
     sidecar.xmp = xmp;
     sidecar.xmp_shared = xmp_shared;
     hasher.finalize().to_hex()[..32].to_string()
@@ -432,7 +440,13 @@ fn version_ids(s: &Sidecar) -> impl Iterator<Item = Option<&str>> {
 /// order among `b`'s line of that version and nothing outside them `b`
 /// has not.
 fn behind(a: &Sidecar, b: &Sidecar) -> bool {
-    if a.meta != b.meta || a.turn != b.turn {
+    if a.meta != b.meta
+        || a.turn != b.turn
+        || a.versions.iter().any(|v| {
+            b.version(&v.id)
+                .is_none_or(|other| v.meta != other.meta || v.turn != other.turn)
+        })
+    {
         return false;
     }
     version_ids(a).all(|v| match (a.line(v), b.line(v)) {
@@ -681,7 +695,21 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
     let seen = older.revisions.last().is_some_and(|r| newer.knows(&r.hash));
 
     // Lines by their ids, each placed once (§724).
-    let (mut line, mut versions) = join_lines(&newer, &older, host.as_deref(), seen);
+    fn lineage(s: &Sidecar) -> Vec<&str> {
+        s.revisions
+            .iter()
+            .map(|r| r.hash.as_str())
+            .chain(s.absorbed.iter().map(String::as_str))
+            .collect()
+    }
+    let (newer_knows, older_knows) = (lineage(&newer), lineage(&older));
+    let (mut line, mut versions, moved) = join_lines(
+        &newer,
+        &older,
+        host.as_deref(),
+        seen,
+        (&newer_knows, &older_knows),
+    );
     // Each state's records in one order, however the two were put
     // together, as a checked save's join puts them (`Line::take_records`).
     for l in std::iter::once(&mut line).chain(versions.iter_mut().map(|v| &mut v.line)) {
@@ -714,14 +742,6 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
     });
 
     // The meta and the turn, by field.
-    fn lineage(s: &Sidecar) -> Vec<&str> {
-        s.revisions
-            .iter()
-            .map(|r| r.hash.as_str())
-            .chain(s.absorbed.iter().map(String::as_str))
-            .collect()
-    }
-    let (newer_knows, older_knows) = (lineage(&newer), lineage(&older));
     let (newer_facts, older_facts) = (newer.facts(), older.facts());
     // A copy with no revisions was last written by a build from
     // before §233, and its file's time is all it has to say when its
@@ -738,7 +758,7 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
         times(&newer, &newer_facts, &older, &older_facts),
         times(&older, &older_facts, &newer, &newer_facts),
     );
-    let (facts, meta_at) = crate::meta::join(
+    let (facts, mut meta_at) = crate::meta::join(
         crate::meta::Side {
             facts: &newer_facts,
             times: &newer_times,
@@ -752,6 +772,11 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
     );
     joined.meta = facts.meta;
     joined.turn = facts.turn;
+    if let Some((mut marks, mut times)) = moved {
+        joined.meta.swap_marks(&mut marks.meta);
+        joined.turn = marks.turn;
+        meta_at.swap_marks(&mut times);
+    }
     // A turn owed that the other copy took off under the same mark: it
     // made the turn, or turned over it, and its turn is the word, the
     // owed one not made over it. Taking an owed turn off stamps the turn
@@ -805,7 +830,7 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
         joined.turn_owed = None;
     }
     joined.meta_at = meta_at;
-    joined.baseline = Some(joined.facts());
+    joined.remember_facts();
     // Every state shown under the joined turn, from where it was
     // placed: the copy whose turn lost shows its states as right as the
     // other's. One frame, so either copy's shape is the frame's; failing
@@ -867,6 +892,8 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
     joined
 }
 
+type LineMarks = (Facts, crate::meta::Times);
+
 /// The joined original and versions (§724), every line of either copy
 /// placed once.
 ///
@@ -889,7 +916,8 @@ fn join_lines(
     older: &Sidecar,
     host: Option<&str>,
     seen: bool,
-) -> (Line, Vec<Version>) {
+    (newer_knows, older_knows): (&[&str], &[&str]),
+) -> (Line, Vec<Version>, Option<LineMarks>) {
     let newer_won = newer.original_at >= older.original_at;
     let (w, l) = if newer_won {
         (newer, older)
@@ -950,6 +978,49 @@ fn join_lines(
         joined
     };
     let original = join_two(&ws[0].1, partner[0].map(|j| &ls[j].1));
+
+    // Pair marks by exactly the same line ids as edits, including
+    // when a swap put one copy's original into a named version.
+    let marks = |s: &Sidecar, i: usize| -> LineMarks {
+        if i == 0 {
+            let mut times = crate::meta::Times::default();
+            times.swap_marks(&mut s.meta_at.clone());
+            (
+                Facts {
+                    meta: crate::Meta::default().with_marks(&s.meta),
+                    turn: s.turn,
+                },
+                times,
+            )
+        } else {
+            let v = &s.versions[i - 1];
+            (v.facts(), v.meta_at.clone())
+        }
+    };
+    let join_marks = |i: usize| {
+        let a = marks(w, i);
+        let Some(j) = partner[i] else {
+            return a;
+        };
+        let b = marks(l, j);
+        let (a, b) = if newer_won { (a, b) } else { (b, a) };
+        crate::meta::join(
+            crate::meta::Side {
+                facts: &a.0,
+                times: &a.1,
+                knows: newer_knows,
+            },
+            crate::meta::Side {
+                facts: &b.0,
+                times: &b.1,
+                knows: older_knows,
+            },
+        )
+    };
+    // Two originals in place go through the file's usual join, which
+    // also knows about old files without revisions.
+    let moved = (partner[0].is_some_and(|j| j != 0) || partner[1..].contains(&Some(0)))
+        .then(|| join_marks(0));
 
     // Which versions, and whose name and time each keeps: the newer
     // copy's; the later name's winning is the new join's (step 7).
@@ -1047,21 +1118,27 @@ fn join_lines(
         if taken_over.contains(&k) {
             continue;
         }
-        let line = if own_of(v).is_some() {
+        let (line, (facts, meta_at)) = if own_of(v).is_some() {
             let Some(j) = take[k] else {
                 continue;
             };
-            ls[j].1.clone()
+            (ls[j].1.clone(), marks(l, j))
         } else {
             let i = ws
                 .iter()
                 .position(|(s, _)| s.as_deref() == Some(v.id.as_str()))
                 .expect("on the winner");
-            join_two(&ws[i].1, partner[i].map(|j| &ls[j].1))
+            (
+                join_two(&ws[i].1, partner[i].map(|j| &ls[j].1)),
+                join_marks(i),
+            )
         };
         let entry = gives_way.get(&k).map_or(*v, |&y| listed[y]);
         versions.push(Version {
             line,
+            meta: facts.meta,
+            turn: facts.turn,
+            meta_at,
             ..entry.clone()
         });
     }
@@ -1092,11 +1169,15 @@ fn join_lines(
             }
             n += 1;
         };
+        let (facts, meta_at) = marks(l, j);
         versions.push(Version {
             id,
             name,
             made: line.head_at.as_ref().map_or(0, |h| h.at),
             named: 0,
+            meta: facts.meta,
+            turn: facts.turn,
+            meta_at,
             line,
         });
     }
@@ -1113,7 +1194,7 @@ fn join_lines(
         },
         "a line placed twice"
     );
-    (original, versions)
+    (original, versions, moved)
 }
 
 /// Whether `v` is a version a join made for a line left over
@@ -1860,6 +1941,16 @@ impl Sidecar {
         }
     }
 
+    /// The facts a save will compare against, for every line.
+    pub(crate) fn remember_facts(&mut self) {
+        self.baseline = Some(self.facts());
+        self.version_baseline = self
+            .versions
+            .iter()
+            .map(|v| (v.id.clone(), v.facts()))
+            .collect();
+    }
+
     /// Give every field of the meta and the turn that says something
     /// and was never stamped a time: the file's first revision's, or
     /// for a copy from before revisions the time its file had when it
@@ -1876,7 +1967,11 @@ impl Sidecar {
             .or(self.modified)
             .unwrap_or(0);
         let facts = self.facts();
-        self.meta_at.pin(&facts, at)
+        let mut pinned = self.meta_at.pin(&facts, at);
+        for v in &mut self.versions {
+            pinned |= v.meta_at.pin(&v.facts(), at);
+        }
+        pinned
     }
 
     /// [`Line::fill_ids`] on every version's line, and each recorded
@@ -2126,12 +2221,20 @@ impl Sidecar {
     /// that differs from the file as read with the time and the new
     /// revision's hash.
     pub(crate) fn revise(&mut self, stamp: &Stamp) {
+        self.inherited_versions = false;
         let previous = self.revisions.last().map(|r| r.hash.clone());
         let hash = revision_hash(previous.as_deref(), self);
         let before = self.baseline.take().unwrap_or_default();
         let after = self.facts();
         self.meta_at.stamp(&before, &after, stamp.at, &hash);
         self.baseline = Some(after);
+        let mut previous = std::mem::take(&mut self.version_baseline);
+        for v in &mut self.versions {
+            let before = previous.remove(&v.id).unwrap_or_default();
+            let after = v.facts();
+            v.meta_at.stamp(&before, &after, stamp.at, &hash);
+            self.version_baseline.insert(v.id.clone(), after);
+        }
         self.as_revised = Some(hash.clone());
         self.revisions.push(Revision {
             hash,

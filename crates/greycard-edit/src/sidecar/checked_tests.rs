@@ -689,6 +689,81 @@ fn a_turn_here_and_a_rating_there_join_the_meta() {
     greycard_core::testing::remove_dir_retry(&dir);
 }
 
+/// A mark on a line another writer deleted or swapped cannot be
+/// taken by slot. The other writer's copy is kept beside this one.
+#[test]
+fn a_concurrent_mark_on_a_moved_or_deleted_version_is_kept() {
+    for swap in [false, true] {
+        for moved_here in [false, true] {
+            let (dir, raw, mut s) = saved("checked-moved-version");
+            let id = s.new_version(None, None).unwrap();
+            s.save_unchecked_stamped(&raw, Placement::Beside, &stamp(100))
+                .unwrap();
+            let change = |s: &mut Sidecar, moved: bool| {
+                if !moved {
+                    s.version_mut(&id).unwrap().meta.rating = 5;
+                } else if swap {
+                    assert!(s.swap_with_original(&id));
+                } else {
+                    assert!(s.delete_version(&id).is_some());
+                }
+            };
+            let other = other_saves(&raw, Placement::Beside, 150, |o| change(o, !moved_here));
+            change(&mut s, moved_here);
+            let saved = s
+                .save_checked_said(&raw, Placement::Beside, &stamp(200))
+                .unwrap();
+            assert_eq!(saved.checked, Checked::Kept);
+            let aside = Sidecar::read_as_file(&saved.asides.kept[0]).unwrap();
+            assert_eq!(aside, other);
+            greycard_core::testing::remove_dir_retry(&dir);
+        }
+    }
+}
+
+/// A concurrent save changes one field on the original and a different
+/// field on the version. Both the archive join and the checked save
+/// must preserve all four changes, including a cleared rating.
+#[test]
+fn two_writers_keep_each_versions_own_marks() {
+    let dir = scratch("checked-version-marks");
+    let raw = dir.join("IMG_0001.CR3");
+    let mut s = Sidecar::default();
+    s.meta.rating = 4;
+    let id = s.new_version(None, None).unwrap();
+    s.save_unchecked_stamped(&raw, Placement::Beside, &stamp(100))
+        .unwrap();
+    let mut here = Sidecar::load_as_file(&raw).unwrap().unwrap();
+    let there = other_saves(&raw, Placement::Beside, 150, |o| {
+        o.meta.rating = 3;
+        o.version_mut(&id).unwrap().meta.add_keyword("theirs");
+    });
+    here.meta.add_keyword("ours");
+    here.version_mut(&id).unwrap().meta.rating = 0;
+    here.turn_by_for(Some(&id), 1, None).unwrap();
+    let mut copy = here.clone();
+    copy.advance(&stamp(200));
+    assert_eq!(
+        here.save_checked(&raw, Placement::Beside, &stamp(200))
+            .unwrap(),
+        Checked::Joined
+    );
+    for s in [
+        sync::join(&copy, &there),
+        sync::join(&there, &copy),
+        Sidecar::load_as_file(&raw).unwrap().unwrap(),
+    ] {
+        assert_eq!(s.meta.rating, 3);
+        assert_eq!(s.meta.keywords, ["ours"]);
+        assert_eq!(s.turn, 0);
+        let v = s.version(&id).unwrap();
+        assert_eq!(v.meta.rating, 0);
+        assert_eq!(v.meta.keywords, ["theirs"]);
+        assert_eq!(v.turn, 1);
+    }
+    greycard_core::testing::remove_dir_retry(&dir);
+}
+
 /// A value set in place here (no new state, the ids as they were) and
 /// a rating there: told by content, the lines here changed and the
 /// file's did not, so ours is kept with their rating. Against a slider

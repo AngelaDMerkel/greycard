@@ -176,7 +176,7 @@ pub(crate) fn saved(st: &mut crate::State, c: usize) {
             worker.send(crate::worker::Job::Keep {
                 frame,
                 edit: edit.clone(),
-                turn: sidecar.turn,
+                turn: st.turn_at(c),
                 iso,
                 start: start_of(st, c),
             });
@@ -243,7 +243,7 @@ pub(crate) fn landed(st: &crate::State, turn: u8) {
     // developed: nothing on the panel is unsaved.
     if !crate::sidecars::writable(st, c)
         || *line.current() != st.develop.edit
-        || sidecar.turn != turn
+        || sidecar.turn_for(frame.version()) != turn
     {
         return;
     }
@@ -448,11 +448,14 @@ fn file_edits(st: &crate::State, c: usize) -> Option<crate::worker::FileNow> {
     }
     let sidecar = st.sidecars.get(file)?;
     Some(crate::worker::FileNow {
-        edits: std::iter::once(&sidecar.line)
-            .chain(sidecar.versions.iter().map(|v| &v.line))
-            .map(|l| l.current().clone())
+        edits: std::iter::once((sidecar.current().clone(), sidecar.turn))
+            .chain(
+                sidecar
+                    .versions
+                    .iter()
+                    .map(|v| (v.line.current().clone(), v.turn)),
+            )
             .collect(),
-        turn: sidecar.turn,
     })
 }
 

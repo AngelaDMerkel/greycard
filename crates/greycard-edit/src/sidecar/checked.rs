@@ -191,6 +191,8 @@ impl Within {
             Within::File if is(&["versions"]) => Some(Within::Version),
             Within::Step if is(&EXPORTS[..2]) => None,
             Within::Version if is(&["line"]) => Some(Within::Line),
+            // A turn stays in the print: its line must be kept with it.
+            Within::Version if is(&["meta", "meta_at"]) => None,
             _ => Some(Within::Other),
         }
     }
@@ -448,6 +450,9 @@ impl Sidecar {
         put(&mut h, &self.xmp_shared);
         put(&mut h, &self.turn_owed);
         put(&mut h, &self.lightroom);
+        for v in &self.versions {
+            put(&mut h, &v.meta);
+        }
         for line in self.lines() {
             put(&mut h, &line.last_export);
             for (at, records) in sync::records_of(line).enumerate() {
@@ -886,6 +891,8 @@ pub(crate) fn meta_part(s: &Sidecar) -> Sidecar {
         // Notes about this copy in memory, not the file's.
         newer: _,
         baseline: _,
+        version_baseline: _,
+        inherited_versions: _,
         xmp_read: _,
         on_disk: _,
         as_revised: _,
@@ -903,6 +910,21 @@ pub(crate) fn meta_part(s: &Sidecar) -> Sidecar {
         revisions: revisions.clone(),
         absorbed: absorbed.clone(),
         modified: *modified,
+        // Match the marks by id without copying whole edit histories.
+        versions: s
+            .versions
+            .iter()
+            .map(|v| crate::Version {
+                id: v.id.clone(),
+                name: String::new(),
+                made: 0,
+                named: 0,
+                meta: v.meta.clone(),
+                turn: v.turn,
+                meta_at: v.meta_at.clone(),
+                line: crate::Line::default(),
+            })
+            .collect(),
         ..Sidecar::default()
     }
 }
@@ -920,9 +942,35 @@ pub(crate) fn meta_part(s: &Sidecar) -> Sidecar {
 /// at a later read, which turns the states with it
 /// ([`Sidecar::make_owed_turn`]), so it is taken whatever it is.
 fn take_meta(kept: &mut Sidecar, other: &Sidecar) -> bool {
-    let joined = sync::join(&meta_part(kept), &meta_part(other));
-    if joined.turn != kept.turn {
+    // The shortcut joins facts in place. A swap may have moved them
+    // to another line, and a deletion may have removed their owner.
+    // Keep both files in those cases rather than lose a concurrent mark.
+    if kept.original_at != other.original_at
+        || other.versions.iter().any(|v| {
+            kept.version(&v.id).is_none_or(|k| {
+                !k.line.line_id.is_empty()
+                    && !v.line.line_id.is_empty()
+                    && k.line.line_id != v.line.line_id
+            })
+        })
+    {
         return false;
+    }
+    let joined = sync::join(&meta_part(kept), &meta_part(other));
+    if joined.turn != kept.turn
+        || kept.versions.iter().any(|v| {
+            joined
+                .version(&v.id)
+                .is_some_and(|other| other.turn != v.turn)
+        })
+    {
+        return false;
+    }
+    for v in &mut kept.versions {
+        if let Some(facts) = joined.version(&v.id) {
+            v.meta.clone_from(&facts.meta);
+            v.meta_at.clone_from(&facts.meta_at);
+        }
     }
     let Sidecar {
         meta,
@@ -945,6 +993,8 @@ fn take_meta(kept: &mut Sidecar, other: &Sidecar) -> bool {
         set_aside: _,
         newer: _,
         baseline: _,
+        version_baseline: _,
+        inherited_versions: _,
         xmp_read: _,
         on_disk: _,
         as_revised: _,
@@ -959,7 +1009,7 @@ fn take_meta(kept: &mut Sidecar, other: &Sidecar) -> bool {
     kept.turn_owed = turn_owed;
     kept.lightroom = lightroom;
     take_exports(kept, other);
-    kept.baseline = Some(kept.facts());
+    kept.remember_facts();
     true
 }
 

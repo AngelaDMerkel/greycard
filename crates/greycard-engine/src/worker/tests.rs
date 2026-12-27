@@ -5633,8 +5633,7 @@ fn a_neighbor_whose_edit_changed_is_dropped_and_made_again() {
 /// alone, unturned.
 fn holds(edit: &Edit) -> FileNow {
     FileNow {
-        edits: vec![edit.clone()],
-        turn: 0,
+        edits: vec![(edit.clone(), 0)],
     }
 }
 
@@ -10874,6 +10873,7 @@ fn a_line_never_developed_is_read_first_with_its_seed_to_come() {
     let edited = sidecar
         .new_version(None, Some("Warm"))
         .expect("a version made");
+    sidecar.turn_by_for(Some(&edited), 1, None).unwrap();
     sidecar
         .line_mut(Some(&edited))
         .expect("the version")
@@ -10888,7 +10888,7 @@ fn a_line_never_developed_is_read_first_with_its_seed_to_come() {
     };
     assert_eq!(read(None), (true, 2), "the file's own, turned");
     assert_eq!(read(Some(&fresh)), (true, 2), "a version never developed");
-    assert_eq!(read(Some(&edited)), (false, 2), "an edited version");
+    assert_eq!(read(Some(&edited)), (false, 3), "an edited version");
     crate::testing::remove_dir_retry(&dir);
 }
 

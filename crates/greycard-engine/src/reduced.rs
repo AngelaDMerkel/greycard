@@ -1482,7 +1482,7 @@ impl Reducer {
             return Ok(true);
         }
         let edit = line.current();
-        let turn = sidecar.turn;
+        let turn = sidecar.turn_for(frame.version());
         // What would keep the picture from being kept, asked before the
         // decode: the look, and the learned masks' rasters or models.
         look_ready(edit)?;

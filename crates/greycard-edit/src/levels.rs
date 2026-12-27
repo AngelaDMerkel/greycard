@@ -69,6 +69,9 @@ pub const FILL_FRAME_LEVEL: u32 = 39;
 /// named number, settled at landing.
 pub const QUICK_BRUSH_LEVEL: u32 = 40;
 
+/// The level of a version's own culling marks, keywords, and turn.
+pub const VERSION_MARKS_LEVEL: u32 = 41;
+
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
     // 2026-11-27: a grain's Roughness away from its default. A build at
@@ -379,6 +382,12 @@ pub const FILE_LEVELS: &[FileLevel] = &[
         level: START_LEVEL,
         name: "line start",
         holds: |s| s.lines().any(|l| l.recorded && l.start_id.is_some()),
+    },
+    // An earlier build would replace these with the original's values.
+    FileLevel {
+        level: VERSION_MARKS_LEVEL,
+        name: "version marks and turn",
+        holds: |s| s.versions.iter().any(|v| v.writes_marks(s)),
     },
 ];
 
