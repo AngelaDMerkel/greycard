@@ -1008,8 +1008,9 @@ fn two_windows_saving_in_turn_settle() {
 }
 
 /// The lines' print: the same for two files that differ in the meta,
-/// the turn, the saves, the lineage, and the marks of files kept aside
-/// only; another for any change to
+/// the turn, the saves, the lineage, the marks of files kept aside, a
+/// version's marks and turn, the floors, and the stop only; another for
+/// any change to
 /// a state, a label (quotes and braces in it too), a snapshot, or a
 /// version; none for bytes that are not one object.
 #[test]
@@ -1031,6 +1032,25 @@ fn the_lines_print_reads_the_lines_alone() {
     meta.set_aside
         .push("00112233445566778899aabbccddeeff".into());
     assert_eq!(print(&meta), base);
+    // A version's marks, their times, and its turn.
+    let mut marked = s.clone();
+    marked.versions[0].meta.rating = 4;
+    marked.versions[0].turn = 1;
+    marked.advance(&stamp(300));
+    assert_ne!(marked.to_json(), s.to_json());
+    assert_eq!(print(&marked), base, "a version's marks and turn");
+    // The floors, and the stop of a file with no state; not a history
+    // that holds one.
+    let of = |json: String| lines_print(json.as_bytes()).unwrap();
+    let bare = of(r#"{"meta": {}}"#.into());
+    assert_eq!(of(r#"{"floors": {"write": 44}, "meta": {}}"#.into()), bare);
+    let stop = |more: &str| {
+        of(format!(
+            r#"{{"history": [{{"version": {FLOORS_SINCE}{more}}}], "meta": {{}}}}"#
+        ))
+    };
+    assert_eq!(stop(""), bare, "the stop");
+    assert_ne!(stop(r#", "id": "a""#), bare, "a state");
     // Export records, on the current state, on one in the history, and
     // on a version's: no state changes for them.
     let mut export = s.clone();

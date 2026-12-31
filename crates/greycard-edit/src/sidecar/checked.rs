@@ -769,15 +769,17 @@ impl Sidecar {
     /// advanced) or to take (the file's). Whatever comes back knows the
     /// file as `disk` was read, so the write that follows is not taken
     /// for another change. What this sidecar last read or wrote (its
-    /// lines' hash, its meta's, its turn, its latest revision) is what
-    /// both sides are measured from, by content. In order:
+    /// lines' hash, its meta's, its turn and each version's, its latest
+    /// revision) is what both sides are measured from, by content. In
+    /// order:
     ///
     /// 1. The file is behind this sidecar, or the same: this written.
-    /// 2. The file's lines and turn are as known: the other writer
-    ///    changed only the meta. This kept, its redo stack with it, the
-    ///    meta of both joined field by field by their times, and
-    ///    written; unless the join would change this sidecar's turn.
-    /// 3. This sidecar's lines and turn are as known, and the file went
+    /// 2. The file's lines, its turn, and each version's are as known: the
+    ///    other writer changed only the meta, or a version's marks. This
+    ///    kept, its redo stack with it, the meta of both joined field by
+    ///    field by their times, and written; unless the join would change
+    ///    this sidecar's turn.
+    /// 3. This sidecar's lines and turns are as known, and the file went
     ///    on from what was known (its lineage holds the revision known,
     ///    or it was written over a copy of this one it kept aside, or
     ///    there was no file): nothing of this sidecar's lines is lost
