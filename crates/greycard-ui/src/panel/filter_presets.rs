@@ -70,8 +70,8 @@ impl Store {
         Store { list, file, unread }
     }
 
-    /// Kept to the file, through a file beside it renamed over the old
-    /// one, so a crash mid-write leaves the last list whole. A file that
+    /// Kept to the file, whole ([`greycard_edit::replace_synced`]), so a
+    /// crash mid-write leaves the last list. A file that
     /// would not read or parse is copied aside first, over an older
     /// copy; one that cannot be is not written over.
     fn save(&mut self) {
@@ -103,12 +103,10 @@ impl Store {
                 return;
             }
         };
-        let partial = file.with_extension("json.partial");
         let written = file
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&partial, text))
-            .and_then(|()| std::fs::rename(&partial, file));
+            .and_then(|()| greycard_edit::replace_synced(file, text.as_bytes()));
         if let Err(e) = written {
             tracing::warn!("saved filters not written to {}: {e}", file.display());
         }
