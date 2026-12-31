@@ -5629,6 +5629,16 @@ fn summary_of(
     } else {
         None
     };
+    // What a version says that has no marks of its own in a file whose
+    // edits would not all read (a file from before versions had any): the
+    // original's, the XMP's word taken, as a whole read gives it. Without
+    // the keywords where a file holds so many versions and words that
+    // each version's copy would fill the memory.
+    let mut inherited = Meta::default().with_marks(&sidecar.meta);
+    let words: usize = inherited.keywords.iter().map(|k| k.len() + 24).sum();
+    if words.saturating_mul(p.versions.len()) > 64 << 20 {
+        inherited.keywords.clear();
+    }
     // Each version by the rules version 0 is read by.
     // A `.gcd` whose exports this build may not all see: one that would
     // not parse, a newer build's, or one with an edit it could not read.
@@ -5663,7 +5673,7 @@ fn summary_of(
                 || v.current.as_ref().is_some_and(|c| {
                     !crate::is_untouched(c, sidecar.noted_start(Some(&v.id)), raw, None)
                 });
-            let turn = version.map_or(v.turn.unwrap_or(p.turn), |v| v.turn);
+            let turn = version.map_or(v.turn.unwrap_or(sidecar.turn), |v| v.turn);
             let shown = version
                 .map(|v| v.line.current())
                 .or(v.current.as_ref())
@@ -5675,7 +5685,7 @@ fn summary_of(
                 meta: version
                     .map(|v| v.meta.clone())
                     .or(v.meta)
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| inherited.clone()),
                 turn,
                 turns: crate::pack_turns(shown),
                 develop_key: match &v.current {
@@ -16746,6 +16756,18 @@ pub(crate) mod tests {
         assert!(s.edited);
         assert_eq!(crate::unpack_turns(s.turns), (1, false));
         assert!(s.sidecar_unsure, "its exports not this build's to say");
+        // Its versions, of a file from before they had marks of their own,
+        // show the original's marks and turn; one with its own, its own.
+        let json = br#"{"version": 99, "current": {"light": "nonsense"},
+            "meta": {"rating": 4, "keywords": ["dusk"]}, "turn": 3,
+            "versions": [{"id": "a", "line": {}},
+                {"id": "b", "meta": {"rating": 1}, "turn": 0, "line": {}}]}"#;
+        let s = summary_from_json(json, Path::new("x.gcd"), Some(Path::new("x.cr3")));
+        let (a, b) = (&s.versions[0], &s.versions[1]);
+        assert_eq!((a.meta.rating, a.turn), (4, 3));
+        assert_eq!(a.meta.keywords, ["dusk"]);
+        assert_eq!((b.meta.rating, b.turn), (1, 0));
+        assert!(b.meta.keywords.is_empty());
         // Nothing but meta: no develop, and a raw's default is the
         // raw's.
         let s = summary_from_json(br#"{"meta": {"rating": 1}}"#, Path::new("x.gcd"), None);
