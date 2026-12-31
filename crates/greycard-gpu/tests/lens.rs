@@ -199,10 +199,6 @@ fn distortion_ca_and_vignetting_match_the_reference() {
     }
 }
 
-/// A frame a few thousand pixels across, where a unit in the last
-/// place of a position is ten times what it is at three hundred, and
-/// one standing up (taller than wide), where the shorter side that
-/// sets the models' radius is the width.
 /// Stars on a night sky, where the resample is held to the pixels round
 /// each position: the reference's, with one position for the channels and
 /// with one each, and nothing under the sky.
@@ -232,6 +228,10 @@ fn stars_match_the_reference_with_no_dark_ring() {
     }
 }
 
+/// A frame a few thousand pixels across, where a unit in the last
+/// place of a position is ten times what it is at three hundred, and
+/// one standing up (taller than wide), where the shorter side that
+/// sets the models' radius is the width.
 #[test]
 fn a_large_frame_and_a_portrait_one_match_the_reference() {
     let Some(ctx) = context() else { return };

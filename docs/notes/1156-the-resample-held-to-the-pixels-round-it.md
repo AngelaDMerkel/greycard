@@ -1,4 +1,4 @@
-# The resample held to the pixels round it (2026-12-28)
+# §1156. The resample held to the pixels round it (2026-12-28)
 
 A star photo pushed several stops had black, blue, and purple dots round
 its larger stars, one pixel each, on the edge of the white core.

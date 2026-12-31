@@ -1,4 +1,4 @@
-# A frame's position in the index
+# §1157. A frame's position in the index (2026-12-30)
 
 Issue 354 asks for a map, which draws a pin for every frame in a
 folder at once. The index already keeps the camera's GPS (§969) for
