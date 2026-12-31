@@ -220,7 +220,10 @@ pub(crate) fn saved(st: &mut crate::State, c: usize) {
     // as last read for a key. With one never read, the key is not known,
     // and the tile is marked as behind until its thumbnail has read it.
     let key = edited
-        .then(|| worker.edited().key_known(&frame.path, line.current()))
+        .then(|| {
+            let turn = st.turn_at(c);
+            worker.edited().known_at(&frame.path, line.current(), turn)
+        })
         .flatten();
     let unknown = edited && key.is_none();
     let before = worker.edited().key_held(&frame);

@@ -26,7 +26,10 @@
 //! frame, with the frame's turns taken back out, and a turn moves the
 //! crop and the masks inside the edit (`Edit::turn`), which the key
 //! does see. So a frame turned in the strip keeps the pictures of its
-//! edit, and they are turned at draw time like the camera's.
+//! edit, and they are turned at draw time like the camera's. But where
+//! the edit is placed by the frame's sides, the same numbers under two
+//! turns are two places on the frame, and two versions of one file can
+//! hold them: there the caller takes the turn in ([`turned_key`]).
 //!
 //! The sidecar's history, its ids, its meta (a rating, a flag, the
 //! keywords) and its exports are not in it, so a rating does not change
@@ -341,6 +344,40 @@ pub fn mask_pipelines(shape: &Shape) -> &'static [&'static str] {
         Shape::Depth { .. } => &[DEPTH_VERSION],
         _ => &[],
     }
+}
+
+/// What the turn is taken into a key under ([`turned_key`]): only a key
+/// of an edit placed by the frame's sides on a turned frame has it, so
+/// every other picture kept before it stands.
+pub const TURN_PLACED: &str = "turn-placed-1";
+
+/// The key of the picture `edit` makes on a frame standing at `turn`
+/// (the sidecar's or the version's, not the edit's own quarter turns):
+/// `key`, the edit's own ([`Edit::develop_key_with`]), with the turn
+/// taken in where the edit is placed by the frame's sides: a mask's
+/// shape, a repair patch, a crop, a keystone, or a ratio. Two versions
+/// at two turns with the same numbers there are two pictures of the
+/// frame. An edit with none of them makes one picture whatever the turn,
+/// which is taken back out of what is kept, so its key is `key`.
+pub fn turned_key(key: u64, edit: &Edit, turn: u8) -> u64 {
+    let turn = turn % 4;
+    if turn == 0 {
+        return key;
+    }
+    // A quarter turn under the frame moves whatever its geometry places;
+    // the edit's own turns say how it is shown, and place nothing.
+    let mut moved = edit.geometry.under_turned_source(1);
+    moved.turns = edit.geometry.turns;
+    if !edit.placed() && moved == edit.geometry {
+        return key;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(TURN_PLACED.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(&key.to_le_bytes());
+    hasher.update(&[turn]);
+    let hash = hasher.finalize();
+    u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"))
 }
 
 /// The key of an edit's picture on a frame whose camera framed less of
@@ -1574,6 +1611,55 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Two versions with the same crop, mask, or patch numbers under two
+    /// turns are two pictures of the frame, and get two keys; an edit
+    /// that places nothing by the frame's sides keeps its key turned.
+    #[test]
+    fn a_placed_edits_key_takes_the_turn_in() {
+        use crate::geometry::{Aspect, Crop};
+        let key = |e: &Edit, turn| turned_key(e.develop_key_with(&[], None), e, turn);
+        let mut plain = Edit::default();
+        plain.light.exposure = 1.0;
+        plain.geometry.angle = 2.0;
+        let mut shown = plain.clone();
+        shown.geometry.turns = 1;
+        shown.geometry.flip = true;
+        for e in [&plain, &shown] {
+            let own = e.develop_key_with(&[], None);
+            assert_eq!([0, 1, 2, 3, 4].map(|t| key(e, t)), [own; 5]);
+        }
+
+        let mut cropped = plain.clone();
+        cropped.geometry.crop = Some(Crop::of([0.1, 0.2, 0.5, 0.6]));
+        let mut ratio = plain.clone();
+        ratio.geometry.aspect = Aspect::Ratio { w: 3.0, h: 2.0 };
+        let mut patched = plain.clone();
+        patched
+            .retouch
+            .patches
+            .push(crate::retouch::Patch::default());
+        let mut masked = plain.clone();
+        masked.adjustments.push(crate::Adjustment {
+            mask: crate::Mask {
+                components: vec![crate::mask::Component::default()],
+                ..crate::Mask::default()
+            },
+            ..crate::Adjustment::default()
+        });
+        for (what, e) in [
+            ("crop", &cropped),
+            ("ratio", &ratio),
+            ("patch", &patched),
+            ("mask", &masked),
+        ] {
+            let keys = [0, 1, 2, 3].map(|t| key(e, t));
+            assert_eq!(keys[0], e.develop_key_with(&[], None), "{what}: unturned");
+            let apart: std::collections::HashSet<u64> = keys.into_iter().collect();
+            assert_eq!(apart.len(), 4, "{what}");
+            assert_eq!(key(e, 5), keys[1], "{what}: a whole turn round");
         }
     }
 }

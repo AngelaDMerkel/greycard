@@ -5612,22 +5612,24 @@ fn summary_of(
     // Keyed with the headroom's version where the raw may decode with
     // one, the DNG decode's for a DNG, the Sony decode's for an ARW, and
     // the picture decode's for a picture file, as the engine keys what
-    // it keeps (`decode_key`). A state whose masks wait on the frame's
-    // shape is no picture to key.
+    // it keeps (`decode_key`), and with the line's turn where the edit
+    // is placed by the frame's sides (`turned_key`). A state whose masks
+    // wait on the frame's shape is no picture to key.
+    let lenses = crate::lens_database();
+    let key = |edit: &greycard_edit::Edit, turn: u8| {
+        let own = greycard_edit_io::key::develop_key(edit, lenses.as_deref());
+        greycard_edit::key::decode_key(greycard_edit::key::turned_key(own, edit, turn), raw)
+    };
     let develop_key = if p.current.is_some()
         && let Some(current) = sidecar.ready()
     {
-        Some(greycard_edit::key::decode_key(
-            greycard_edit_io::key::develop_key(current, crate::lens_database().as_deref()),
-            raw,
-        ))
+        Some(key(current, sidecar.turn))
     } else if edited {
         Some(0)
     } else {
         None
     };
     // Each version by the rules version 0 is read by.
-    let lenses = crate::lens_database();
     // A `.gcd` whose exports this build may not all see: one that would
     // not parse, a newer build's, or one with an edit it could not read.
     let sidecar_unsure =
@@ -5677,10 +5679,7 @@ fn summary_of(
                 turn,
                 turns: crate::pack_turns(shown),
                 develop_key: match &v.current {
-                    Some(c) => Some(greycard_edit::key::decode_key(
-                        greycard_edit_io::key::develop_key(c, lenses.as_deref()),
-                        raw,
-                    )),
+                    Some(c) => Some(key(c, turn)),
                     None => edited.then_some(0),
                 },
                 blend: v.current.as_ref().map(|c| c.noise.learned_strength),
@@ -15710,17 +15709,46 @@ pub(crate) mod tests {
         let json = s.to_json();
         let raw = Path::new("frame.cr3");
         let summary = summary_from_json(json.as_bytes(), Path::new("frame.cr3.gcd"), Some(raw));
+        // Cropped, so keyed with its turn as the engine keys it.
         let key = |e: &Edit| {
-            greycard_edit::key::decode_key(
-                greycard_edit_io::key::develop_key(e, crate::lens_database().as_deref()),
-                raw,
-            )
+            let own = greycard_edit_io::key::develop_key(e, crate::lens_database().as_deref());
+            greycard_edit::key::decode_key(greycard_edit::key::turned_key(own, e, 1), raw)
         };
         let editor = Sidecar::from_json(&json, &greycard_edit::Edit::default()).unwrap();
         assert_eq!(summary.develop_key, Some(key(editor.current())));
         let mut placed = editor.current_written().into_owned();
         placed.placed_under = 0;
         assert_ne!(summary.develop_key, Some(key(&placed)));
+    }
+
+    /// Two versions with one crop's numbers under two turns are two
+    /// pictures of the frame: the rows give them two keys, each its own
+    /// line's.
+    #[test]
+    fn versions_apart_only_in_their_turn_are_keyed_apart() {
+        use greycard_edit::Edit;
+        let _held = lens_name_held();
+        let mut e = Edit::default();
+        e.geometry.crop = Some(greycard_edit::geometry::Crop::of([0.1, 0.2, 0.3, 0.4]));
+        let mut s = Sidecar::default();
+        s.record(e.clone());
+        let a = s.new_version(None, None).unwrap();
+        let b = s.new_version(None, None).unwrap();
+        assert!(s.turn_by_for(Some(&b), 1, Some(1.5)).is_some());
+        assert!(s.line_mut(Some(&b)).unwrap().record(e));
+        let placed = |id: &str| s.version(id).unwrap().line.current().geometry.clone();
+        assert_eq!(placed(&a), placed(&b), "one edit's numbers");
+        let summary = summary_from_json(
+            s.to_json().as_bytes(),
+            Path::new("frame.cr3.gcd"),
+            Some(Path::new("frame.cr3")),
+        );
+        let key = |id: &str| {
+            let v = summary.versions.iter().find(|v| v.id == id).unwrap();
+            v.develop_key.unwrap()
+        };
+        assert_eq!(Some(key(&a)), summary.develop_key);
+        assert_ne!(key(&a), key(&b));
     }
 
     /// A row says whether its sidecar holds a develop, and which way
