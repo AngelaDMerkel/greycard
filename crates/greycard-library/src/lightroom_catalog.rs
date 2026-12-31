@@ -2449,6 +2449,9 @@ fn write_frame(
         }
     }
     let mut made = Vec::new();
+    // What a copy the catalog says no rating of has: the camera's stars,
+    // where its original takes them.
+    let camera_stars = wants_stars.then_some(sidecar.meta.rating);
     // A version of the copy's name there already is the copy, as a
     // forced import made it before: its line takes the settings again
     // rather than a twin being made. Each is taken once, so two copies
@@ -2472,7 +2475,10 @@ fn write_frame(
         let version = sidecar
             .version_mut(&id)
             .expect("the copy made or found above");
-        let marks = Meta::default().with_marks(&copy.meta());
+        let mut marks = Meta::default().with_marks(&copy.meta());
+        if let Some(stars) = camera_stars.filter(|_| !copy.rated) {
+            marks.set_rating(stars);
+        }
         changed |= version.meta != marks;
         version.meta = marks;
         let turn = version.turn;
@@ -7391,7 +7397,8 @@ pub(crate) mod tests {
     /// Two raws their camera rated 3, labeled in Lightroom: one the
     /// catalog never rated (a NULL), one it rated none (a 0). The first
     /// `.gcd` of the one takes the camera's stars, as an open would; the
-    /// other keeps the catalog's 0.
+    /// other keeps the catalog's 0. So with two virtual copies of the
+    /// first, one never rated and one rated none.
     #[test]
     fn a_catalog_silent_on_the_rating_leaves_the_camera_s_stars() {
         use crate::fixture::{Rated, camera_packet, write_rated_dng};
@@ -7415,7 +7422,9 @@ pub(crate) mod tests {
              INSERT INTO AgLibraryFile VALUES (10, 'a', 'IMG_0001', 'DNG', 2);
              INSERT INTO AgLibraryFile VALUES (11, 'b', 'IMG_0002', 'DNG', 2);
              INSERT INTO Adobe_images VALUES (100, 'i', 10, NULL, NULL, NULL, 0.0, 'Red');
-             INSERT INTO Adobe_images VALUES (101, 'j', 11, NULL, NULL, 0.0, 0.0, 'Red');",
+             INSERT INTO Adobe_images VALUES (101, 'j', 11, NULL, NULL, 0.0, 0.0, 'Red');
+             INSERT INTO Adobe_images VALUES (102, 'k', 10, 100, 'Silent', NULL, 0.0, '');
+             INSERT INTO Adobe_images VALUES (103, 'l', 10, 100, 'None', 0.0, 0.0, '');",
         )
         .unwrap();
         drop(db);
@@ -7427,13 +7436,14 @@ pub(crate) mod tests {
         };
         let report = import(&catalog, &options).unwrap();
         assert_eq!(report.written.as_ref().unwrap().sidecars, 2, "{report}");
-        let meta = |name: &str| {
-            Sidecar::load_as_file(&shoot.join(name))
-                .unwrap()
-                .unwrap()
-                .meta
+        let read = |name: &str| Sidecar::load_as_file(&shoot.join(name)).unwrap().unwrap();
+        let first = read("IMG_0001.DNG");
+        let copy = |name: &str| {
+            let v = first.versions.iter().find(|v| v.name == name).unwrap();
+            v.meta.rating
         };
-        let (silent, none) = (meta("IMG_0001.DNG"), meta("IMG_0002.DNG"));
+        assert_eq!((copy("Silent"), copy("None")), (3, 0), "the copies");
+        let (silent, none) = (first.meta.clone(), read("IMG_0002.DNG").meta);
         greycard_core::testing::remove_dir_retry(&dir);
         assert_eq!((silent.rating, silent.label), (3, Label::Red), "a NULL");
         assert_eq!((none.rating, none.label), (0, Label::Red), "a 0");
