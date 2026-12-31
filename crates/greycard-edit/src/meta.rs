@@ -1225,7 +1225,7 @@ impl Field {
     }
 
     /// Put `from`'s value of this field into `into`.
-    fn copy(self, from: &Facts, into: &mut Facts) {
+    pub(crate) fn copy(self, from: &Facts, into: &mut Facts) {
         match self {
             Field::Rating => into.meta.rating = from.meta.rating,
             Field::Flag => into.meta.flag = from.meta.flag,
@@ -1290,7 +1290,7 @@ impl Field {
         }
     }
 
-    fn of_mut(self, times: &mut Times) -> &mut Set {
+    pub(crate) fn of_mut(self, times: &mut Times) -> &mut Set {
         match self {
             Field::Rating => &mut times.rating,
             Field::Flag => &mut times.flag,

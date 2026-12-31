@@ -14,7 +14,7 @@ use std::hash::{BuildHasher, Hasher};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Edit, Line, Meta, Sidecar, Written, history, meta, sync};
+use crate::{Edit, Inherited, Line, Meta, Sidecar, Written, history, meta, sync};
 
 /// A version of the frame beside the file's own: a line of development
 /// under a name.
@@ -524,7 +524,7 @@ impl Sidecar {
                 ..Line::default()
             }
         };
-        self.inherited_versions = false;
+        self.inherited_versions = Inherited::Not;
         self.versions.push(Version {
             id: id.clone(),
             name,
@@ -545,7 +545,8 @@ impl Sidecar {
     /// it changed.
     pub(crate) fn writes_version_marks(&self) -> bool {
         !self.versions.is_empty()
-            && (!self.inherited_versions || self.versions.iter().any(|v| !v.marked_as(self)))
+            && (self.inherited_versions == Inherited::Not
+                || self.versions.iter().any(|v| !v.marked_as(self)))
     }
 
     /// The name a new version takes when given none: "Version N", N
@@ -1045,6 +1046,38 @@ mod tests {
         }
         assert_eq!(back.meta.rating, 2);
         assert_eq!(back.turn, 0);
+    }
+
+    /// What is adopted for the original of an older file is its
+    /// versions' too, but where one of the two was changed here since
+    /// the read; and once saved, the versions' marks are their own.
+    #[test]
+    fn versions_that_inherit_follow_an_adoption_until_a_save() {
+        let old = r#"{"meta":{"rating":4},"versions":[{"id":"a","line":{}},{"id":"b","line":{}}]}"#;
+        let mut s = Sidecar::from_json(old, &Edit::default()).unwrap();
+        s.remember_facts();
+        s.version_mut("b").unwrap().meta.rating = 1;
+        s.adopting(|s| {
+            s.meta.rating = 5;
+            s.meta.set_keywords(vec!["sea".into()]);
+        });
+        let marks = |s: &Sidecar, id| {
+            let m = &s.version(id).unwrap().meta;
+            (m.rating, m.keywords.clone())
+        };
+        let sea = vec!["sea".to_string()];
+        assert_eq!(marks(&s, "a"), (5, sea.clone()));
+        assert_eq!(marks(&s, "b"), (1, sea.clone()), "changed here");
+
+        s.advance(&sync::Stamp {
+            at: 100,
+            host: "desk".into(),
+        });
+        // Set by this save on both, as the original's was.
+        assert_eq!(s.version("a").unwrap().meta_at.rating, s.meta_at.rating);
+        s.adopting(|s| s.meta.rating = 2);
+        assert_eq!(s.meta.rating, 2);
+        assert_eq!(marks(&s, "a"), (5, sea));
     }
 
     #[test]

@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::line::{Order, Written};
 use crate::meta::Facts;
-use crate::{Edit, Exported, HISTORY, HandedOver, Line, Sidecar, Snapshot, Step, Version};
+use crate::{
+    Edit, Exported, HISTORY, HandedOver, Inherited, Line, Sidecar, Snapshot, Step, Version,
+};
 
 #[cfg(test)]
 mod clear_tests;
@@ -732,6 +734,10 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
         saved: newer.saved.max(older.saved),
         versions,
         original_at: newer.original_at.max(older.original_at),
+        inherited_versions: match (newer.inherited_versions, older.inherited_versions) {
+            (Inherited::AsRead, Inherited::AsRead) => Inherited::AsRead,
+            _ => Inherited::Not,
+        },
         ..Sidecar::default()
     };
     // Every version either copy deleted, at the later time, less those
@@ -2239,7 +2245,19 @@ impl Sidecar {
     /// that differs from the file as read with the time and the new
     /// revision's hash.
     pub(crate) fn revise(&mut self, stamp: &Stamp) {
-        self.inherited_versions = false;
+        // Saved by a writer that adopted nothing and moved none of them,
+        // the versions go on inheriting ([`Inherited::AsRead`]).
+        let facts = self.facts();
+        let as_read = self.inherited_versions == Inherited::AsRead
+            && !self.writes_version_marks()
+            && self.baseline.as_ref().is_some_and(|b| {
+                crate::meta::Field::VERSION
+                    .iter()
+                    .all(|f| f.same(b, &facts))
+            });
+        if !as_read {
+            self.inherited_versions = Inherited::Not;
+        }
         let previous = self.revisions.last().map(|r| r.hash.clone());
         let hash = revision_hash(previous.as_deref(), self);
         let before = self.baseline.take().unwrap_or_default();

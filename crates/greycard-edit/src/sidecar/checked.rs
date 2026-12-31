@@ -966,6 +966,10 @@ fn take_meta(kept: &mut Sidecar, other: &Sidecar) -> bool {
     {
         return false;
     }
+    // Marks the other file says are its versions' own are so here too.
+    if other.inherited_versions != crate::Inherited::AsRead {
+        kept.inherited_versions = crate::Inherited::Not;
+    }
     for v in &mut kept.versions {
         if let Some(facts) = joined.version(&v.id) {
             v.meta.clone_from(&facts.meta);
