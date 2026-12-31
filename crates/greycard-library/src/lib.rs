@@ -923,6 +923,26 @@ fn first_step(tx: &rusqlite::Transaction<'_>, version: i32) -> rusqlite::Result<
 const META_SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
+/// Every develop key taken out, the files' and their versions'; how many
+/// files had one. A file with a keyed version has its sidecar's hash
+/// taken out too: its own line may have no edit, and then nothing else
+/// has the sidecar read again.
+fn clear_keys(tx: &rusqlite::Transaction<'_>) -> Result<usize> {
+    let cleared = tx.execute(
+        "UPDATE files SET develop_key = NULL, sidecar_hash = CASE WHEN id IN \
+         (SELECT file FROM versions WHERE develop_key IS NOT NULL) \
+         THEN NULL ELSE sidecar_hash END \
+         WHERE develop_key IS NOT NULL \
+         OR id IN (SELECT file FROM versions WHERE develop_key IS NOT NULL)",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE versions SET develop_key = NULL WHERE develop_key IS NOT NULL",
+        [],
+    )?;
+    Ok(cleared)
+}
+
 /// What the develop keys in the rows were made under; none when the
 /// library does not say, or has no `meta` table yet.
 fn made_under(conn: &Connection) -> Result<Option<String>> {
@@ -3839,12 +3859,12 @@ impl Library {
     /// Take every develop key out: what they were made under changed
     /// (the lens database, a look, the recipe), so each edited row's
     /// sidecar is read again on the next pass over its folder and the
-    /// key made anew. How many rows had one.
+    /// key made anew, its versions' too. How many files had one.
     pub fn clear_develop_keys(&mut self) -> Result<usize> {
-        Ok(self.conn.execute(
-            "UPDATE files SET develop_key = NULL WHERE develop_key IS NOT NULL",
-            [],
-        )?)
+        let tx = index::begin(&mut self.conn)?;
+        let cleared = clear_keys(&tx)?;
+        tx.commit()?;
+        Ok(cleared)
     }
 
     /// The develop keys in the rows against what keys are made under
@@ -3874,10 +3894,7 @@ impl Library {
         }
         // A library made at this schema before the table was part of it.
         tx.execute_batch(META_SCHEMA)?;
-        let cleared = tx.execute(
-            "UPDATE files SET develop_key = NULL WHERE develop_key IS NOT NULL",
-            [],
-        )?;
+        let cleared = clear_keys(&tx)?;
         tx.execute(
             "INSERT INTO meta (name, value) VALUES ('develop_keys', ?) \
              ON CONFLICT(name) DO UPDATE SET value = excluded.value",

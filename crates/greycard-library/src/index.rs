@@ -16625,6 +16625,46 @@ pub(crate) mod tests {
         greycard_core::testing::remove_dir_retry(&dir);
     }
 
+    /// A version's key goes with the files', and is made anew by the next
+    /// pass though the original beside it has no edit, and so no key.
+    #[test]
+    fn a_versions_develop_key_goes_with_the_files() {
+        use greycard_edit::Edit;
+        let _held = lens_name_held();
+        let dir = scratch("made-under-version");
+        let (file, _, _) = shoot(&dir);
+        let mut s = Sidecar::default();
+        let id = s
+            .new_version_from_original(Edit::for_picture(), None)
+            .unwrap();
+        let mut brightened = Edit::for_picture();
+        brightened.light.exposure = 0.7;
+        assert!(s.line_mut(Some(&id)).unwrap().record(brightened));
+        s.save(&file).unwrap();
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.settle_develop_keys_under("first").unwrap();
+        lib.index_folder(&dir, &mut quiet()).unwrap();
+        let keys = |lib: &Library| {
+            let own = row_of(lib, &file).develop_key;
+            (own, version_rows(lib, &dir, &file)[0].develop_key)
+        };
+        let made = keys(&lib);
+        assert!(made.0.is_none() && made.1.is_some(), "{made:?}");
+        for settled in [true, false] {
+            let cleared = if settled {
+                lib.settle_develop_keys_under("second").unwrap().unwrap()
+            } else {
+                lib.clear_develop_keys().unwrap()
+            };
+            assert_eq!(cleared, 1, "settled {settled}");
+            assert_eq!(keys(&lib), (None, None), "settled {settled}");
+            let report = lib.index_folder(&dir, &mut quiet()).unwrap();
+            assert_eq!(report.meta_refreshed, 1, "{report:?}");
+            assert_eq!(keys(&lib), made, "settled {settled}: made anew");
+        }
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
     /// A schema 7 library comes up with the exports its sidecars
     /// record and without the develop a history-only reset made.
     #[test]
