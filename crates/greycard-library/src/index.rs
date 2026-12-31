@@ -5639,11 +5639,11 @@ fn summary_of(
     if words.saturating_mul(p.versions.len()) > 64 << 20 {
         inherited.keywords.clear();
     }
-    // Each version by the rules version 0 is read by.
     // A `.gcd` whose exports this build may not all see: one that would
     // not parse, a newer build's, or one with an edit it could not read.
     let sidecar_unsure =
         now.path.is_some() && (p.unsure || p.unreadable || p.versions.iter().any(|v| v.unreadable));
+    // Each version by the rules version 0 is read by.
     let versions = p
         .versions
         .into_iter()
