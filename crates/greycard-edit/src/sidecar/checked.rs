@@ -137,7 +137,12 @@ impl Bytes {
 /// Every other field is the lines' (the states, the snapshots, the
 /// versions), a field this build does not know among them; but not the
 /// export records, on a line or a state ([`EXPORTS`]), which say what
-/// went out of a state and change none. The join of a save
+/// went out of a state and change none; nor what follows from the rest
+/// (the floors, the stop a file with no state writes for a build before
+/// floors). A version's turn is each version's own and is asked beside
+/// the print ([`Known::version_turns`]), as the file's is: a file from
+/// before versions had one spells none, and its first save by this build
+/// must not read as another edit. The join of a save
 /// ([`take_meta`]) carries every one of these but the shape, which
 /// [`Sidecar::take_shape`] carries, and the marks of files kept aside,
 /// which are each copy's own: [`meta_part`] names every field, so a new
@@ -186,22 +191,27 @@ impl Within {
         let is = |names: &[&str]| names.iter().any(|n| n.as_bytes() == key);
         match self {
             Within::File if is(&NOT_LINES) => None,
+            // Made at each write from what the file holds: the marks of
+            // versions raise them, and are no line.
+            Within::File if is(&["floors"]) => None,
             Within::File | Within::Line if is(&EXPORTS) => None,
             Within::File | Within::Line if is(&["history"]) => Some(Within::Step),
             Within::File if is(&["versions"]) => Some(Within::Version),
             Within::Step if is(&EXPORTS[..2]) => None,
             Within::Version if is(&["line"]) => Some(Within::Line),
-            // A turn stays in the print: its line must be kept with it.
-            Within::Version if is(&["meta", "meta_at"]) => None,
+            // The turn is asked beside the print (`Known::version_turns`).
+            Within::Version if is(&["meta", "meta_at", "turn"]) => None,
             _ => Some(Within::Other),
         }
     }
 }
 
 /// The hash of a sidecar file's lines, as its bytes spell them: every
-/// field but [`NOT_LINES`] and the export records ([`EXPORTS`]), key and
-/// value byte for byte, in the order written. One pass over the bytes,
-/// nothing parsed. Two files with the same print hold the same lines; a
+/// field but [`NOT_LINES`], the export records ([`EXPORTS`]), the
+/// floors, the stop, and each version's marks and turn
+/// ([`Within::part`]), key and value byte for byte, in the order
+/// written. One pass over the bytes, nothing parsed. Two files with the
+/// same print hold the same lines, each version's turn aside; a
 /// file this build would write differently for the same lines (an older
 /// build's) has another print, which only ever sends a save to keep the
 /// other's file. None when the bytes are not one JSON object.
@@ -282,7 +292,9 @@ fn walk_object(bytes: &[u8], i: usize, within: Within, h: &mut blake3::Hasher) -
         let key_end = i + 1 + string_len(&bytes[i + 1..])?;
         let key = &bytes[i + 1..key_end];
         let colon = key_end + 1 + bytes[key_end + 1..].iter().position(|&b| b == b':')?;
-        match within.part(key) {
+        match within.part(key).filter(|_| {
+            !(matches!(within, Within::File) && key == b"history" && is_stop(bytes, colon + 1))
+        }) {
             Some(part) => {
                 h.update(&bytes[i..=key_end]);
                 h.update(b":");
@@ -295,6 +307,19 @@ fn walk_object(bytes: &[u8], i: usize, within: Within, h: &mut blake3::Hasher) -
             }
         }
     }
+}
+
+/// Whether the file's `history`, its value at `i`, is the stop a file
+/// with no state writes for a build before floors ([`super::Stop`]):
+/// there by what else the file holds, and no state of a line.
+fn is_stop(bytes: &[u8], i: usize) -> bool {
+    let stop = format!(r#"[{{"version":{}}}]"#, super::FLOORS_SINCE);
+    value_len(&bytes[i..]).is_some_and(|n| {
+        bytes[i..i + n]
+            .iter()
+            .filter(|b| !b.is_ascii_whitespace())
+            .eq(stop.as_bytes())
+    })
 }
 
 /// The length of a JSON string's body, up to its closing quote, with
@@ -360,6 +385,9 @@ struct Known {
     /// [`Sidecar::facts_hash`].
     facts: blake3::Hash,
     turn: u8,
+    /// Each version's turn, in the file's order: what the print of its
+    /// lines leaves out, since an older file does not spell it.
+    version_turns: Vec<u8>,
     revision: Option<String>,
     /// No file: the start a frame with none was given.
     made: bool,
@@ -432,6 +460,17 @@ impl Sidecar {
         lines_print(self.to_json().as_bytes())
     }
 
+    /// Each version's turn, in the file's order.
+    fn version_turns(&self) -> impl Iterator<Item = u8> + '_ {
+        self.versions.iter().map(|v| v.turn)
+    }
+
+    /// Whether every line stands as it did in the file as `known`: the
+    /// original's turn and each version's.
+    fn turned_as(&self, known: &Known) -> bool {
+        self.turn == known.turn && self.version_turns().eq(known.version_turns.iter().copied())
+    }
+
     /// The hash of what a save's join carries that is not the lineage
     /// ([`meta_part`]): the meta and the turn, the marks of what was
     /// taken from other files with the turn an XMP left owed, and the
@@ -483,6 +522,7 @@ impl Sidecar {
                 lines: bytes.and_then(|b| b.lines),
                 facts: self.facts_hash(),
                 turn: self.turn,
+                version_turns: self.version_turns().collect(),
                 revision: self.revisions.last().map(|r| r.hash.clone()),
                 made,
             }),
@@ -508,6 +548,7 @@ impl Sidecar {
                 lines: k.known.lines,
                 facts,
                 turn: k.known.turn,
+                version_turns: k.known.version_turns.clone(),
                 revision: k.known.revision.clone(),
                 made: k.known.made,
             });
@@ -785,7 +826,7 @@ impl Sidecar {
             .as_ref()
             .and_then(|k| k.bytes)
             .and_then(|b| b.lines);
-        if disk.turn == known.turn && disk_lines.is_some() && disk_lines == known.lines {
+        if disk.turned_as(&known) && disk_lines.is_some() && disk_lines == known.lines {
             if disk.facts_hash() == known.facts {
                 return (Checked::Written, ours());
             }
@@ -793,7 +834,7 @@ impl Sidecar {
             if take_meta(&mut kept, &disk) {
                 return (Checked::Joined, kept);
             }
-        } else if self.turn == known.turn
+        } else if self.turned_as(&known)
             && (known.made
                 || known
                     .revision

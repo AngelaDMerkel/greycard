@@ -764,6 +764,93 @@ fn two_writers_keep_each_versions_own_marks() {
     greycard_core::testing::remove_dir_retry(&dir);
 }
 
+/// Two windows on a file from before versions had marks of their own, one
+/// rating the frame and one developing it: the first save to say every
+/// version's marks changes no line, so the second joins it, whichever
+/// comes first, and nothing is kept beside. With a state in the file and
+/// with none, where that first save also raises the floors and writes the
+/// stop.
+#[test]
+fn two_writers_of_an_older_file_with_versions_join() {
+    for (recorded, rated_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let what = format!("recorded {recorded}, rated first {rated_first}");
+        let dir = scratch(&format!("checked-older-{recorded}-{rated_first}"));
+        let raw = dir.join("IMG_0001.CR3");
+        let path = Sidecar::path_for(&raw);
+        let mut s = Sidecar::default();
+        if recorded {
+            s.record(exposed(0.25));
+        }
+        s.meta.rating = 4;
+        let id = s.new_version_from_original(Edit::default(), None).unwrap();
+        s.advance(&stamp(100));
+        // As that build wrote it: the version's marks the original's.
+        let times = s.meta_at.clone();
+        s.version_mut(&id).unwrap().meta_at = times;
+        s.inherited_versions = Inherited::AsRead;
+        s.write_to(&path).unwrap();
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for key in ["meta", "meta_at", "turn"] {
+            assert!(file["versions"][0].get(key).is_none(), "{what}: {key}");
+        }
+        assert_eq!(file["floors"]["write"], VERSION, "{what}");
+
+        let rate = |s: &mut Sidecar| s.meta.rating = 2;
+        let develop = |s: &mut Sidecar| assert!(s.record(exposed(0.5)));
+        // Each as a window reads it, the XMP looked at.
+        let mut here = Sidecar::load_as_file(&raw).unwrap().unwrap();
+        here.adopting(|_| ());
+        other_saves(&raw, Placement::Beside, 150, |o| {
+            o.adopting(|_| ());
+            if rated_first { rate(o) } else { develop(o) }
+        });
+        if rated_first {
+            develop(&mut here);
+        } else {
+            rate(&mut here);
+        }
+        let checked = here.save_checked(&raw, Placement::Beside, &stamp(200));
+        assert_eq!(checked.unwrap(), Checked::Joined, "{what}");
+        assert!(kept_beside(&path).is_empty(), "{what}");
+        let file = Sidecar::load_as_file(&raw).unwrap().unwrap();
+        assert_eq!(file.current.light.exposure, 0.5, "{what}");
+        assert_eq!(file.meta.rating, 2, "{what}");
+        assert_eq!(file.version(&id).unwrap().meta.rating, 4, "{what}");
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+}
+
+/// A version turned there while the frame was developed here: the turn
+/// is no longer in the lines' print, and is told all the same.
+#[test]
+fn a_version_turned_there_is_not_taken_for_a_mark() {
+    let dir = scratch("checked-version-turned");
+    let raw = dir.join("IMG_0001.CR3");
+    let mut s = Sidecar::default();
+    s.record(exposed(0.25));
+    let id = s.new_version(None, None).unwrap();
+    s.save_unchecked_stamped(&raw, Placement::Beside, &stamp(100))
+        .unwrap();
+    let mut here = Sidecar::load_as_file(&raw).unwrap().unwrap();
+    let mut idle = here.clone();
+    other_saves(&raw, Placement::Beside, 150, |o| {
+        assert!(o.turn_by_for(Some(&id), 1, None).is_some());
+    });
+    // Nothing done here: their file, the turn with it.
+    let checked = idle.save_checked(&raw, Placement::Beside, &stamp(200));
+    assert_eq!(checked.unwrap(), Checked::Took);
+    assert_eq!(idle.version(&id).unwrap().turn, 1);
+    // Developed here: apart, theirs kept beside.
+    here.record(exposed(0.5));
+    let checked = here.save_checked(&raw, Placement::Beside, &stamp(250));
+    assert_eq!(checked.unwrap(), Checked::Kept);
+    let kept = kept_read(&raw);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].version(&id).unwrap().turn, 1);
+    greycard_core::testing::remove_dir_retry(&dir);
+}
+
 /// A value set in place here (no new state, the ids as they were) and
 /// a rating there: told by content, the lines here changed and the
 /// file's did not, so ours is kept with their rating. Against a slider
