@@ -171,7 +171,7 @@ fn ask_name(st: &mut State, app: &App, path: &Path, id: &str, name: &str, fresh:
     );
     app.set_collection_sheet_note(
         tr!(
-            "A version of {file} with its own edit, rating, flag, label, keywords, and rotation.",
+            "A version of {file} with its own edit, rating, flag, label, keywords, and turn.",
             file = file_name(path)
         )
         .into(),
