@@ -1190,6 +1190,15 @@ impl Field {
         Field::Credit,
     ];
 
+    /// The fields a version has of its own: its marks and its turn.
+    pub(crate) const VERSION: [Field; 5] = [
+        Field::Rating,
+        Field::Flag,
+        Field::Label,
+        Field::Keywords,
+        Field::Turn,
+    ];
+
     /// Whether `a` and `b` say the same for this field.
     pub(crate) fn same(self, a: &Facts, b: &Facts) -> bool {
         match self {
@@ -1305,14 +1314,18 @@ impl Times {
     /// The stamps move with their values when a line trades places
     /// with the original or a join puts it back under another name.
     pub(crate) fn swap_marks(&mut self, other: &mut Times) {
-        for field in [
-            Field::Rating,
-            Field::Flag,
-            Field::Label,
-            Field::Keywords,
-            Field::Turn,
-        ] {
+        for field in Field::VERSION {
             std::mem::swap(field.of_mut(self), field.of_mut(other));
+        }
+    }
+
+    /// The original's time for `field`, `from`, where this version has
+    /// none of its own: a value taken from the original was set when
+    /// the original's was.
+    pub(crate) fn inherit(&mut self, field: Field, from: &Times) {
+        let set = field.of_mut(self);
+        if set.is_unset() {
+            set.clone_from(field.of(from));
         }
     }
 

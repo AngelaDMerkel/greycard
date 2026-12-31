@@ -83,23 +83,26 @@ pub(crate) struct VersionOut<'a> {
     named: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     meta: Option<Marks<'a>>,
-    #[serde(skip_serializing_if = "meta::Times::is_empty")]
-    meta_at: &'a meta::Times,
+    #[serde(skip_serializing_if = "no_times")]
+    meta_at: Option<&'a meta::Times>,
     #[serde(skip_serializing_if = "Option::is_none")]
     turn: Option<u8>,
     line: &'a Line,
 }
 
 impl Version {
-    /// Keep an older file byte for byte while the version still says
-    /// what its original says and carries no changes of its own.
-    pub(crate) fn writes_marks(&self, file: &Sidecar) -> bool {
-        !file.inherited_versions
-            || self.turn != file.turn
-            || !self.meta_at.is_empty()
-            || Marks::from(&self.meta) != Marks::from(&file.meta)
+    /// Whether this version's marks and turn are `file`'s own, set when
+    /// they were.
+    fn marked_as(&self, file: &Sidecar) -> bool {
+        self.turn == file.turn
+            && Marks::from(&self.meta) == Marks::from(&file.meta)
+            && meta::Field::VERSION
+                .iter()
+                .all(|f| f.of(&self.meta_at) == f.of(&file.meta_at))
     }
 
+    /// As written: with the marks, their times, and the turn when `own`
+    /// ([`Sidecar::writes_version_marks`]).
     pub(crate) fn out(&self, own: bool) -> VersionOut<'_> {
         VersionOut {
             id: &self.id,
@@ -107,7 +110,7 @@ impl Version {
             made: self.made,
             named: self.named,
             meta: own.then(|| Marks::from(&self.meta)),
-            meta_at: &self.meta_at,
+            meta_at: own.then_some(&self.meta_at),
             turn: own.then_some(self.turn),
             line: &self.line,
         }
@@ -129,6 +132,10 @@ impl Serialize for Version {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn no_times(t: &Option<&meta::Times>) -> bool {
+    t.is_none_or(meta::Times::is_empty)
 }
 
 /// A version as [`loose`] reads it: [`Version`], its line read as a
@@ -529,6 +536,16 @@ impl Sidecar {
             line,
         });
         id
+    }
+
+    /// Whether the file says each version's marks and turn. Not for one
+    /// read from before versions had any, while every version still says
+    /// what the original does: it keeps its spelling. All of them or
+    /// none, so that a reader never takes some from the original after
+    /// it changed.
+    pub(crate) fn writes_version_marks(&self) -> bool {
+        !self.versions.is_empty()
+            && (!self.inherited_versions || self.versions.iter().any(|v| !v.marked_as(self)))
     }
 
     /// The name a new version takes when given none: "Version N", N

@@ -449,7 +449,7 @@ pub const FILE_LEVELS: &[FileLevel] = &[
     FileLevel {
         level: VERSION_MARKS_LEVEL,
         name: "version marks and turn",
-        holds: |s| s.versions.iter().any(|v| v.writes_marks(s)),
+        holds: Sidecar::writes_version_marks,
     },
     // 2026-12-29: the creator's phone and address, and whether the frame
     // may be used for data mining, in the same credit. A build at 45

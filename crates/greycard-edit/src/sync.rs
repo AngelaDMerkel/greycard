@@ -743,20 +743,17 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
 
     // The meta and the turn, by field.
     let (newer_facts, older_facts) = (newer.facts(), older.facts());
-    // A copy with no revisions was last written by a build from
-    // before §233, and its file's time is all it has to say when its
-    // fields were set, the cleared ones among them: every field that
-    // differs from the other copy's takes it, for this join only.
-    let times = |s: &Sidecar, facts: &Facts, other: &Sidecar, other_facts: &Facts| match s.modified
-    {
-        Some(at) if s.revisions.is_empty() => {
-            s.meta_at.as_of(facts, other_facts, &other.meta_at, at)
-        }
-        _ => s.meta_at.clone(),
-    };
     let (newer_times, older_times) = (
-        times(&newer, &newer_facts, &older, &older_facts),
-        times(&older, &older_facts, &newer, &newer_facts),
+        times_to_join(
+            &newer,
+            (&newer_facts, &newer.meta_at),
+            (&older_facts, &older.meta_at),
+        ),
+        times_to_join(
+            &older,
+            (&older_facts, &older.meta_at),
+            (&newer_facts, &newer.meta_at),
+        ),
     );
     let (facts, mut meta_at) = crate::meta::join(
         crate::meta::Side {
@@ -894,6 +891,22 @@ pub fn join(local: &Sidecar, other: &Sidecar) -> Sidecar {
 
 type LineMarks = (Facts, crate::meta::Times);
 
+/// The times of `own`, facts of the copy `s`, to join with `other`'s. A
+/// copy with no revisions was last written by a build from before §233,
+/// and its file's time is all it has to say when its fields were set,
+/// the cleared ones among them: every field that differs from the other
+/// copy's takes it, for this join only.
+fn times_to_join(
+    s: &Sidecar,
+    own: (&Facts, &crate::meta::Times),
+    other: (&Facts, &crate::meta::Times),
+) -> crate::meta::Times {
+    match s.modified {
+        Some(at) if s.revisions.is_empty() => own.1.as_of(own.0, other.0, other.1, at),
+        _ => own.1.clone(),
+    }
+}
+
 /// The joined original and versions (§724), every line of either copy
 /// placed once.
 ///
@@ -1003,6 +1016,11 @@ fn join_lines(
             return a;
         };
         let b = marks(l, j);
+        let times = (
+            times_to_join(w, (&a.0, &a.1), (&b.0, &b.1)),
+            times_to_join(l, (&b.0, &b.1), (&a.0, &a.1)),
+        );
+        let (a, b) = ((a.0, times.0), (b.0, times.1));
         let (a, b) = if newer_won { (a, b) } else { (b, a) };
         crate::meta::join(
             crate::meta::Side {
@@ -6322,5 +6340,79 @@ mod tests {
         let mut g = a.clone();
         g.meta.rating = 2;
         assert_eq!(compare(&a, &g), Compared::SameEdit);
+    }
+
+    /// A copy a build from before versions had marks wrote: one version,
+    /// `rating` on the file set as `set` says, and `revisions`.
+    fn before_marks(rating: u8, set: Option<&str>, revisions: &[&str]) -> Sidecar {
+        let mut file = serde_json::json!({
+            "meta": {"rating": rating},
+            "revisions": revisions,
+            "versions": [{"id": "a", "line": {}}],
+        });
+        if let Some(set) = set {
+            file["meta_at"] = serde_json::json!({ "rating": set });
+        }
+        Sidecar::from_value(file, &Edit::default()).unwrap()
+    }
+
+    const FIRST: &str = "00000000000000000000000000000001";
+    const HERE: &str = "0000000000000000000000000000000a";
+    const THERE: &str = "0000000000000000000000000000000b";
+
+    /// Two older copies joined: a version takes the original's rating
+    /// with the time it was set at, so the later rating wins on it as it
+    /// does on the original, whichever copy was saved last.
+    #[test]
+    fn older_copies_join_their_versions_ratings_by_the_originals_times() {
+        let first = format!("{FIRST} 50 desk");
+        let here = format!("{HERE} 300 desk");
+        let there = format!("{THERE} 200 lap");
+        let early = format!("50 {FIRST}");
+        let late = format!("200 {THERE}");
+        // Rated 2 at the first save, and saved again last.
+        let stale = before_marks(2, Some(&early), &[&first, &here]);
+        // Rated 5 since, or the rating cleared.
+        for now in [5, 0] {
+            let set = before_marks(now, Some(&late), &[&first, &there]);
+            for joined in [join(&stale, &set), join(&set, &stale)] {
+                assert_eq!(joined.meta.rating, now);
+                assert_eq!(joined.version("a").unwrap().meta.rating, now);
+                // Written and read back, as it was joined.
+                let back = Sidecar::from_json(&joined.to_json(), &Edit::default()).unwrap();
+                assert_eq!(back.version("a").unwrap().meta.rating, now);
+            }
+        }
+    }
+
+    /// A rating cleared by a build from before revisions, whose file's
+    /// time is all it has to say when: cleared on the version too.
+    #[test]
+    fn a_rating_cleared_before_revisions_stays_cleared_on_a_version() {
+        let first = format!("{FIRST} 50 desk");
+        let there = format!("{THERE} 200 lap");
+        let late = format!("200 {THERE}");
+        let rated = before_marks(3, Some(&late), &[&first, &there]);
+        let mut cleared = before_marks(0, None, &[]);
+        cleared.modified = Some(300);
+        for joined in [join(&rated, &cleared), join(&cleared, &rated)] {
+            assert_eq!(joined.meta.rating, 0);
+            assert_eq!(joined.version("a").unwrap().meta.rating, 0);
+        }
+    }
+
+    /// An older file only read keeps its spelling, its times with it.
+    #[test]
+    fn an_older_file_with_times_keeps_its_spelling() {
+        let first = format!("{FIRST} 50 desk");
+        let early = format!("50 {FIRST}");
+        let s = before_marks(2, Some(&early), &[&first]);
+        let v = s.version("a").unwrap();
+        assert_eq!(v.meta_at.rating, s.meta_at.rating);
+        let out: serde_json::Value = serde_json::from_str(&s.to_json()).unwrap();
+        for key in ["meta", "meta_at", "turn"] {
+            assert!(out["versions"][0].get(key).is_none(), "{key}");
+        }
+        assert_eq!(out["floors"]["write"], crate::VERSION);
     }
 }

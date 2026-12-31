@@ -585,6 +585,7 @@ impl Serialize for Sidecar {
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
+        let own = self.writes_version_marks();
         let mut out = SidecarOut {
             floors: self.floors(),
             line: &self.line,
@@ -601,11 +602,7 @@ impl Serialize for Sidecar {
             revisions: &self.revisions,
             absorbed: &self.absorbed,
             set_aside: &self.set_aside,
-            versions: self
-                .versions
-                .iter()
-                .map(|v| v.out(v.writes_marks(self)))
-                .collect(),
+            versions: self.versions.iter().map(|v| v.out(own)).collect(),
             removed: &self.removed,
             original_at: self.original_at,
         };
@@ -1050,8 +1047,11 @@ impl Sidecar {
             }
         }
         let mut sidecar = meta::reading_newer(newer.is_some(), || Self::deserialize(value))?;
-        // Materialize inherited values once. Limit the expansion of one
-        // large keyword list over a file holding many tiny versions.
+        // Materialize inherited values once, each with the time the
+        // original's was set at: with none it would lose to an older
+        // copy's, and a mark cleared since would come back. Limit the
+        // expansion of one large keyword list over a file holding many
+        // tiny versions.
         let mut available = crate::sparse::BUDGET;
         let size = sidecar
             .meta
@@ -1069,6 +1069,16 @@ impl Sidecar {
                 }
                 if turn {
                     v.turn = sidecar.turn;
+                }
+                for field in meta::Field::VERSION {
+                    let inherited = if field == meta::Field::Turn {
+                        turn
+                    } else {
+                        marks
+                    };
+                    if inherited {
+                        v.meta_at.inherit(field, &sidecar.meta_at);
+                    }
                 }
             }
         }
