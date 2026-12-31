@@ -27,9 +27,10 @@
 //! crop and the masks inside the edit (`Edit::turn`), which the key
 //! does see. So a frame turned in the strip keeps the pictures of its
 //! edit, and they are turned at draw time like the camera's. But where
-//! the edit is placed by the frame's sides, the same numbers under two
-//! turns are two places on the frame, and two versions of one file can
-//! hold them: there the caller takes the turn in ([`turned_key`]).
+//! the edit is placed by the frame's sides, or laid on the frame as
+//! shown, the same numbers under two turns are two places on the frame,
+//! and two versions of one file can hold them: there the caller takes
+//! the turn in ([`turned_key`]).
 //!
 //! The sidecar's history, its ids, its meta (a rating, a flag, the
 //! keywords) and its exports are not in it, so a rating does not change
@@ -347,18 +348,24 @@ pub fn mask_pipelines(shape: &Shape) -> &'static [&'static str] {
 }
 
 /// What the turn is taken into a key under ([`turned_key`]): only a key
-/// of an edit placed by the frame's sides on a turned frame has it, so
-/// every other picture kept before it stands.
+/// of an edit placed by the frame's sides or laid on the frame as shown,
+/// on a turned frame, has it, so every other picture kept before it
+/// stands.
 pub const TURN_PLACED: &str = "turn-placed-1";
 
 /// The key of the picture `edit` makes on a frame standing at `turn`
 /// (the sidecar's or the version's, not the edit's own quarter turns):
 /// `key`, the edit's own ([`Edit::develop_key_with`]), with the turn
 /// taken in where the edit is placed by the frame's sides: a mask's
-/// shape, a repair patch, a crop, a keystone, or a ratio. Two versions
-/// at two turns with the same numbers there are two pictures of the
-/// frame. An edit with none of them makes one picture whatever the turn,
-/// which is taken back out of what is kept, so its key is `key`.
+/// shape, a repair patch, a crop, a keystone, or a ratio; and where it is
+/// laid on the frame as shown, which a turn does not carry: a vignette
+/// about a point off the middle, and the grain, whose size is a part of
+/// the shown frame's width. Two versions at two turns with the same
+/// numbers there are two pictures of the frame. An edit with none of them
+/// makes one picture whatever the turn, which is taken back out of what is
+/// kept, so its key is `key`: but for the film's grain and glare, whose
+/// specks fall elsewhere on a turned frame, no larger and no stronger, and
+/// are not told apart.
 pub fn turned_key(key: u64, edit: &Edit, turn: u8) -> u64 {
     let turn = turn % 4;
     if turn == 0 {
@@ -368,7 +375,10 @@ pub fn turned_key(key: u64, edit: &Edit, turn: u8) -> u64 {
     // the edit's own turns say how it is shown, and place nothing.
     let mut moved = edit.geometry.under_turned_source(1);
     moved.turns = edit.geometry.turns;
-    if !edit.placed() && moved == edit.geometry {
+    let vignette = &edit.vignette;
+    let off_middle = !vignette.is_off() && vignette.center != crate::vignette::MIDDLE;
+    let as_shown = off_middle || !edit.grain.is_off();
+    if !edit.placed() && !as_shown && moved == edit.geometry {
         return key;
     }
     let mut hasher = blake3::Hasher::new();
@@ -1615,8 +1625,9 @@ mod tests {
     }
 
     /// Two versions with the same crop, mask, or patch numbers under two
-    /// turns are two pictures of the frame, and get two keys; an edit
-    /// that places nothing by the frame's sides keeps its key turned.
+    /// turns are two pictures of the frame, and get two keys, and so with
+    /// a vignette off the middle or a grain, laid on the frame as shown;
+    /// an edit with none of them acting keeps its key turned.
     #[test]
     fn a_placed_edits_key_takes_the_turn_in() {
         use crate::geometry::{Aspect, Crop};
@@ -1627,7 +1638,12 @@ mod tests {
         let mut shown = plain.clone();
         shown.geometry.turns = 1;
         shown.geometry.flip = true;
-        for e in [&plain, &shown] {
+        let mut idle = plain.clone();
+        idle.vignette.center = [0.2, 0.3];
+        idle.grain.size = 1.0;
+        let mut centered = plain.clone();
+        centered.vignette.amount = -1.0;
+        for e in [&plain, &shown, &idle, &centered] {
             let own = e.develop_key_with(&[], None);
             assert_eq!([0, 1, 2, 3, 4].map(|t| key(e, t)), [own; 5]);
         }
@@ -1649,7 +1665,13 @@ mod tests {
             },
             ..crate::Adjustment::default()
         });
+        let mut vignette = idle.clone();
+        vignette.vignette.amount = -1.0;
+        let mut grain = idle.clone();
+        grain.grain.amount = 0.5;
         for (what, e) in [
+            ("vignette", &vignette),
+            ("grain", &grain),
             ("crop", &cropped),
             ("ratio", &ratio),
             ("patch", &patched),
