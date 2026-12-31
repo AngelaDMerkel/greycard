@@ -485,7 +485,7 @@ struct Cli {
     #[arg(long)]
     scope: Option<String>,
     /// Weigh the scopes by the chosen adjustment's mask from the
-    /// start (the panel's Selection toggle), for a screenshot with
+    /// start (the panel's Mask toggle), for a screenshot with
     /// --show-mask
     #[arg(long)]
     scope_selection: bool,
