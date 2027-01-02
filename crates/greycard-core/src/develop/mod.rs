@@ -1980,17 +1980,36 @@ pub fn crop_samples(
 
 /// Multiply each CFA sample by the gain for its filter color.
 pub fn apply_gains_cfa(samples: &mut [f32], width: usize, pattern: &CfaPattern, gains: [f32; 3]) {
+    let gain = |y, x| {
+        let c = pattern
+            .color_at(y, x)
+            .rgb_index()
+            .expect("RGB pattern checked by caller");
+        gains[c]
+    };
+    // The pattern already starts at the crop's origin. Read all four
+    // gains there once, then multiply adjacent pairs in each row.
+    let bayer =
+        rcd::is_bayer(pattern).then(|| [[gain(0, 0), gain(0, 1)], [gain(1, 0), gain(1, 1)]]);
     samples
         .par_chunks_mut(width)
         .enumerate()
         .for_each(|(y, row)| {
             own_row(row, |row| {
-                for (x, s) in row.iter_mut().enumerate() {
-                    let c = pattern
-                        .color_at(y, x)
-                        .rgb_index()
-                        .expect("RGB pattern checked by caller");
-                    *s *= gains[c];
+                if let Some(tile) = bayer {
+                    let [a, b] = tile[y % 2];
+                    let (pairs, tail) = row.as_chunks_mut::<2>();
+                    for [first, second] in pairs {
+                        *first *= a;
+                        *second *= b;
+                    }
+                    if let [last] = tail {
+                        *last *= a;
+                    }
+                } else {
+                    for (x, s) in row.iter_mut().enumerate() {
+                        *s *= gain(y, x);
+                    }
                 }
             })
         });
@@ -2480,6 +2499,36 @@ pub(crate) mod tests {
         );
         for px in denoised.image.pixels() {
             assert!((px[0] - px[1]).abs() < 1e-6 && (px[2] - px[1]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn cfa_gains_match_the_filter_at_every_site() {
+        let bayer = CfaPattern::rggb();
+        let gains = [1.91, 0.96, 1.44];
+        for pattern in [
+            bayer.clone(),
+            bayer.shifted(1, 0),
+            bayer.shifted(0, 1),
+            bayer.shifted(1, 1),
+            CfaPattern::xtrans().shifted(3, 4),
+            super_ccd_pattern(),
+        ] {
+            for width in [1, 2, 31, 64] {
+                let mut samples: Vec<_> = (0..width * 7).map(|i| i as f32 * 0.037).collect();
+                samples[0] = -0.0;
+                let before = samples.clone();
+                apply_gains_cfa(&mut samples, width, &pattern, gains);
+                for (i, sample) in samples.iter().enumerate() {
+                    let color = pattern.color_at(i / width, i % width);
+                    let expected = before[i] * gains[color.rgb_index().unwrap()];
+                    assert_eq!(
+                        sample.to_bits(),
+                        expected.to_bits(),
+                        "{pattern}, width {width}, site {i}"
+                    );
+                }
+            }
         }
     }
 
