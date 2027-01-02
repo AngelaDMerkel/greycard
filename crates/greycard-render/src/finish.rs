@@ -221,7 +221,12 @@ impl BeforeFilm {
 
     pub fn of(image: &WorkingImage, source: Source, stock: PrintedOn) -> Self {
         let step = (image.width / Self::ACROSS).max(1);
-        let on = |n: usize| (step / 2..n).step_by(step);
+        // As in the viewport's sample_grid, use the middle row when
+        // the first grid point would fall below the picture.
+        let on = |n: usize| {
+            let first = if step / 2 < n { step / 2 } else { n / 2 };
+            (first..n).step_by(step)
+        };
         let pixels: Vec<[f32; 3]> = on(image.height)
             .flat_map(|y| on(image.width).map(move |x| image.pixel(x, y)))
             .collect();
@@ -3903,6 +3908,13 @@ mod tests {
         let (grid, across) = wide.grid();
         assert_eq!((grid.len(), across), (2 * 512, 512));
         assert_eq!((grid[0], grid[513]), ([2.0, 2.0, 1.0], [6.0, 6.0, 1.0]));
+        // With a step of eight, the first regular row is row four.
+        for (height, row) in [(2, 1.0), (4, 2.0), (5, 4.0)] {
+            let short = BeforeFilm::of(&picture(4096, height), Source::SCENE, PrintedOn::default());
+            let (grid, across) = short.grid();
+            assert_eq!((grid.len(), across), (512, 512));
+            assert_eq!((grid[0], grid[511]), ([4.0, row, 1.0], [4092.0, row, 1.0]));
+        }
     }
 
     /// The output sharpen held in bands of rows is the whole frame's,
